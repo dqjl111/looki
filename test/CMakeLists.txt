@@ -37,4 +37,34 @@ if(WIN32 AND looki_BUILD_3D)
     add_executable(lktestd3d11 ${CMAKE_CURRENT_SOURCE_DIR}/testd3d11.cpp)
     target_include_directories(lktestd3d11 PRIVATE ${looki_SOURCE_DIR})
     target_link_libraries(lktestd3d11 lkentrypoint lkcore lkgui)
+
+    # lk3D 框架冒烟测试：ECS 场景 + FrameGraph + Logic/Render Aspect + LRhi 绘制。
+    add_executable(lktestlk3d ${CMAKE_CURRENT_SOURCE_DIR}/testlk3d.cpp)
+    target_include_directories(lktestlk3d PRIVATE ${looki_SOURCE_DIR})
+    target_link_libraries(lktestlk3d lkentrypoint lkcore lkgui lk3D)
+
+    # lk3D Input Aspect 测试：键盘/鼠标 → Action/Axis 驱动场景。
+    add_executable(lktestlk3dinput ${CMAKE_CURRENT_SOURCE_DIR}/testlk3dinput.cpp)
+    target_include_directories(lktestlk3dinput PRIVATE ${looki_SOURCE_DIR})
+    target_link_libraries(lktestlk3dinput lkentrypoint lkcore lkgui lk3D)
+
+    # lk3D FrameGraph 测试：Viewport / LayerFilter / 混合 / 深度状态。
+    add_executable(lktestlk3dframegraph ${CMAKE_CURRENT_SOURCE_DIR}/testlk3dframegraph.cpp)
+    target_include_directories(lktestlk3dframegraph PRIVATE ${looki_SOURCE_DIR})
+    target_link_libraries(lktestlk3dframegraph lkentrypoint lkcore lkgui lk3D)
+
+    # lk3D 架构测试：变更事件 / 后端节点映射 / Job 依赖图调度。
+    add_executable(lktestlk3djobs ${CMAKE_CURRENT_SOURCE_DIR}/testlk3djobs.cpp)
+    target_include_directories(lktestlk3djobs PRIVATE ${looki_SOURCE_DIR})
+    target_link_libraries(lktestlk3djobs lkentrypoint lkcore lkgui lk3D)
+
+    # lk3D 资产测试：内置几何体 / 纹理 / glTF 加载。
+    add_executable(lktestlk3dassets ${CMAKE_CURRENT_SOURCE_DIR}/testlk3dassets.cpp)
+    target_include_directories(lktestlk3dassets PRIVATE ${looki_SOURCE_DIR})
+    target_link_libraries(lktestlk3dassets lkentrypoint lkcore lkgui lk3D)
+
+    # lk3D 纹理渲染测试：验证纹理上传与采样链路。
+    add_executable(lktestlk3dtexture ${CMAKE_CURRENT_SOURCE_DIR}/testlk3dtexture.cpp)
+    target_include_directories(lktestlk3dtexture PRIVATE ${looki_SOURCE_DIR})
+    target_link_libraries(lktestlk3dtexture lkentrypoint lkcore lkgui lk3D)
 endif()

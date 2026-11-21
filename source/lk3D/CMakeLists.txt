@@ -13,6 +13,10 @@ set(looki_3DDIRS
 /lk3D
 /lk3D/core
 /lk3D/render
+/lk3D/render/frontend
+/lk3D/render/backend
+/lk3D/render/loaders
+/lk3D/input
 )
 
 foreach(subdir ${looki_3DDIRS})

@@ -239,7 +239,7 @@ public:
         return (flags >> pos) & 0x01;
     }
 
-    const u_type& value(){
+    const u_type& value() const {
         return flags;
     }
 
