@@ -8,6 +8,8 @@
 
 LK_NAMESPACE_BEGIN
 
+class L3DAnimationAspect;
+
 // 3D 窗口：把 GUI 窗口、LRhi 渲染后端和 Aspect 引擎组装在一起。
 // 对应 Qt3DExtras 的 Qt3DWindow，但把帧驱动暴露为 renderFrame()，
 // 由宿主选择事件循环、定时器或独立渲染线程调用。
@@ -28,6 +30,7 @@ public:
 private:
     std::shared_ptr<L3DAspectEngine> m_engine;
     std::shared_ptr<L3DRenderer> m_renderer;
+    std::shared_ptr<L3DAnimationAspect> m_animationAspect;
     std::shared_ptr<L3DRenderAspect> m_renderAspect;
 };
 

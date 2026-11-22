@@ -47,6 +47,12 @@ bool LTimer::isRepeated() const
     return m_handle->isRepeated();
 }
 
+void LTimer::start(std::chrono::milliseconds ms)
+{
+    m_handle->setInterval(ms);
+    m_handle->start();
+}
+
 void LTimer::start(std::chrono::milliseconds ms, bool repeated)
 {
     m_handle->setRepeated(repeated);

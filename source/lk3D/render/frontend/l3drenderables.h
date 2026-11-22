@@ -38,16 +38,28 @@ private:
 };
 
 // 网格组件：CPU 端顶点数据。
-// 布局为 position4 + color4 + uv2 + normal3 = 13 floats。
+// GPU 提交布局仍为 position4 + color4 + uv2 + normal3 = 13 floats；
+// CPU 端额外保留 4 组关节索引/权重，用于 CPU 蒙皮后写回位置与法线。
 // 对应 Qt3D 的 QGeometry / QMesh 的简化形态。
 class LK3DDEF L3DMesh : public L3DComponent
 {
 public:
     struct Vertex {
+        // 位置：px/py/pz 是模型局部坐标系中的 X/Y/Z 坐标；
+        // pw 是齐次坐标分量，通常为 1。
         float px, py, pz, pw;
+        // 顶点颜色：RGBA。
         float r, g, b, a;
+        // 纹理坐标：UV。
         float u, v;
+        // 法线：nx/ny/nz 表示表面朝向，通常是单位向量；
+        // 用于光照、背面剔除和反射等计算。模型发生非均匀缩放时，
+        // 法线应使用模型矩阵的逆转置矩阵变换。
         float nx, ny, nz;
+        // 蒙皮数据：每个顶点最多受 4 个关节影响，权重之和应为 1。
+        // 非蒙皮网格保持 jointIndices 全 0、jointWeights 为 {1,0,0,0}。
+        uint16_t jointIndices[4];
+        float jointWeights[4];
     };
 
     L3DMesh();

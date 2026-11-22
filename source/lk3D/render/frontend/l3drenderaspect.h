@@ -30,7 +30,7 @@ public:
     std::string aspectType() const override { return "render"; }
     std::vector<std::string> aspectDependencies() const override
     {
-        return {"logic", "input"};
+        return {"logic", "input", "animation"};
     }
 
 private:

@@ -4,6 +4,7 @@
 #include "lk3D/core/l3dchange.h"
 #include "lk3D/render/frontend/l3dframegraph.h"
 #include "lk3D/render/frontend/l3drenderables.h"
+#include "lk3D/render/frontend/l3dskinning.h"
 #include "lk3D/render/l3drenderqueue.h"
 #include <functional>
 #include <unordered_map>
@@ -20,6 +21,21 @@ class LK3DDEF L3DBackendMeshData : public LObject
 public:
     std::vector<L3DMesh::Vertex> vertices;
     std::vector<uint16_t> indices;
+};
+
+// 蒙皮后端快照：只保存求值完成的矩阵调色板，不持有前端骨架引用。
+class LK3DDEF L3DBackendSkinData : public LObject
+{
+public:
+    std::vector<LMatrix4x4> jointMatrices;
+};
+
+// 骨骼调试快照：关节世界矩阵 + 标记尺寸。
+class LK3DDEF L3DBackendDebugSkeletonData : public LObject
+{
+public:
+    std::vector<LMatrix4x4> jointMatrices;
+    float markerSize{0.12f};
 };
 
 class LK3DDEF L3DBackendMaterialData : public LObject
@@ -59,6 +75,8 @@ public:
     uint64_t parentId{0};
     LMatrix4x4 worldMatrix;
     std::shared_ptr<L3DBackendMeshData> mesh;
+    std::shared_ptr<L3DBackendSkinData> skin;
+    std::vector<std::shared_ptr<L3DBackendDebugSkeletonData> > debugSkeletons;
     std::shared_ptr<L3DBackendMaterialData> material;
     std::shared_ptr<L3DBackendCameraData> camera;
     std::vector<std::wstring> layers;

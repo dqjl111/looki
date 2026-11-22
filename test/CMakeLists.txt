@@ -67,4 +67,14 @@ if(WIN32 AND looki_BUILD_3D)
     add_executable(lktestlk3dtexture ${CMAKE_CURRENT_SOURCE_DIR}/testlk3dtexture.cpp)
     target_include_directories(lktestlk3dtexture PRIVATE ${looki_SOURCE_DIR})
     target_link_libraries(lktestlk3dtexture lkentrypoint lkcore lkgui lk3D)
+
+    # lk3D widget 骨骼动画示例：LMainWindow + L3DRhiWidget。
+    add_executable(lktestl3dskinningwidget ${CMAKE_CURRENT_SOURCE_DIR}/testl3dskinningwidget.cpp)
+    target_include_directories(lktestl3dskinningwidget PRIVATE ${looki_SOURCE_DIR})
+    target_link_libraries(lktestl3dskinningwidget lkentrypoint lkcore lkgui lkwidgets lk3D)
+
+    # L3DWindow + LWindowContainer 正确挂载时序示例。
+    add_executable(lktestl3dwindowcontainer ${CMAKE_CURRENT_SOURCE_DIR}/testl3dwindowcontainer.cpp)
+    target_include_directories(lktestl3dwindowcontainer PRIVATE ${looki_SOURCE_DIR})
+    target_link_libraries(lktestl3dwindowcontainer lkentrypoint lkcore lkgui lkwidgets lk3D)
 endif()

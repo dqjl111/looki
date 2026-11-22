@@ -132,6 +132,7 @@ void LPlatformWindow::lower()
 
 }
 
+
 std::shared_ptr<LScreen> LPlatformWindow::initialGeometry(const std::shared_ptr<LWindow> w,
                                             const LRect<int> &initGeo,
                                             int defaultWidth,

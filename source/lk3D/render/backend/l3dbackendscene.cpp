@@ -104,9 +104,11 @@ void L3DBackendScene::collectEntity(
     data->frontId = id;
     data->parentId = parentId;
     data->layers.clear();
+    data->debugSkeletons.clear();
     m_order.push_back(data);
 
     bool hasMesh = false;
+    bool hasSkin = false;
     bool hasMaterial = false;
     bool hasCamera = false;
 
@@ -125,6 +127,38 @@ void L3DBackendScene::collectEntity(
             data->mesh->vertices = mesh->vertices();
             data->mesh->indices = mesh->indices();
             hasMesh = true;
+            continue;
+        }
+        std::shared_ptr<L3DSkin> skin = std::dynamic_pointer_cast<L3DSkin>(component);
+        if (skin != nullptr) {
+            if (data->skin == nullptr) {
+                data->skin = makeInit<L3DBackendSkinData>();
+            }
+            data->skin->jointMatrices = skin->jointMatrices();
+            hasSkin = true;
+            continue;
+        }
+        std::shared_ptr<L3DDebugSkeleton> debugSkeleton =
+                std::dynamic_pointer_cast<L3DDebugSkeleton>(component);
+        if (debugSkeleton != nullptr && debugSkeleton->isEnabled()
+                && debugSkeleton->skeleton() != nullptr) {
+            std::shared_ptr<L3DBackendDebugSkeletonData> mirror =
+                    makeInit<L3DBackendDebugSkeletonData>();
+            mirror->markerSize = debugSkeleton->markerSize();
+            const std::vector<std::shared_ptr<L3DEntity> > &joints =
+                    debugSkeleton->skeleton()->joints();
+            mirror->jointMatrices.resize(joints.size());
+            for (size_t i = 0; i < joints.size(); ++i) {
+                if (joints[i] == nullptr) {
+                    continue;
+                }
+                std::shared_ptr<L3DTransform> transform =
+                        joints[i]->component<L3DTransform>();
+                if (transform != nullptr) {
+                    mirror->jointMatrices[i] = transform->worldMatrix();
+                }
+            }
+            data->debugSkeletons.push_back(mirror);
             continue;
         }
         std::shared_ptr<L3DMaterial> material =
@@ -181,6 +215,9 @@ void L3DBackendScene::collectEntity(
 
     if (!hasMesh) {
         data->mesh.reset();
+    }
+    if (!hasSkin) {
+        data->skin.reset();
     }
     if (!hasMaterial) {
         data->material.reset();

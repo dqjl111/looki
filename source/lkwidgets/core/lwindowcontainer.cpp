@@ -115,6 +115,7 @@ bool LWindowContainer::handleEvent(std::shared_ptr<LEvent> e)
         return LWidget::handleEvent(e);
     }
 
+
     LEvent::Type type = e->type();
     switch (type) {
     case LEvent::ChildRemoved: {
@@ -132,6 +133,7 @@ bool LWindowContainer::handleEvent(std::shared_ptr<LEvent> e)
     }
     case LEvent::Move:{
         updateContainGeometry();
+
         break;
     }
     case LEvent::PolishRequest:{
@@ -195,7 +197,6 @@ bool LWindowContainer::handleEvent(std::shared_ptr<LEvent> e)
         }
         break;
     }
-
     default:
         break;
     }

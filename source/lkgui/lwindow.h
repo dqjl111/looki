@@ -53,9 +53,7 @@ public:
         IncludeTransients
     };
 
-    inline void setFlags(LFlags<LWindowType> flags){
-        m_windowFlags = flags;
-    }
+    void setFlags(LFlags<LWindowType> flags);
 
     void setFlag(LWindowType flag, bool on = true);
     inline LFlags<LWindowType> flags() const{

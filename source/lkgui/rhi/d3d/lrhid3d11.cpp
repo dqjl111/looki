@@ -489,7 +489,81 @@ void LRhiD3d11::resourceUpdate(std::shared_ptr<LRhiCommandBuffer> cb,
     }
 
     for (const std::shared_ptr<LRhiResourceUpdateBatch::TextureOp> &op : resourceUpdates->textureOps) {
-        if (op == nullptr || op->type != LRhiResourceUpdateBatch::TextureOp::Upload) {
+        if (op == nullptr) {
+            continue;
+        }
+        if (op->type == LRhiResourceUpdateBatch::TextureOp::Read) {
+            auto src = std::dynamic_pointer_cast<LRhiD3d11Texture>(op->rb.m_texture);
+            if (src == nullptr || src->m_texture == nullptr || op->result == nullptr) {
+                continue;
+            }
+            if (src->m_format != LRhiTexture::RGBA8 && src->m_format != LRhiTexture::BGRA8) {
+                lWarn() << "rhi/d3d11: readback only supports RGBA8/BGRA8";
+                continue;
+            }
+
+            D3D11_TEXTURE2D_DESC srcDesc{};
+            src->m_texture->GetDesc(&srcDesc);
+            const LRect<int> rect = op->rb.m_rect.isEmpty()
+                    ? LRect<int>(0, 0, int(srcDesc.Width), int(srcDesc.Height))
+                    : op->rb.m_rect;
+            if (rect.width() <= 0 || rect.height() <= 0) {
+                continue;
+            }
+
+            D3D11_TEXTURE2D_DESC stagingDesc = srcDesc;
+            stagingDesc.MipLevels = 1;
+            stagingDesc.ArraySize = 1;
+            stagingDesc.SampleDesc.Count = 1;
+            stagingDesc.SampleDesc.Quality = 0;
+            stagingDesc.Usage = D3D11_USAGE_STAGING;
+            stagingDesc.BindFlags = 0;
+            stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            stagingDesc.MiscFlags = 0;
+
+            LD3D11ComPtr<ID3D11Texture2D> staging;
+            if (FAILED(m_device->CreateTexture2D(&stagingDesc, nullptr,
+                                                 staging.GetAddressOf()))) {
+                lWarn() << "rhi/d3d11: readback staging texture creation failed";
+                continue;
+            }
+
+            D3D11_BOX box{};
+            box.left = UINT(rect.m_x);
+            box.top = UINT(rect.m_y);
+            box.front = 0;
+            box.right = UINT(rect.m_x + rect.m_width);
+            box.bottom = UINT(rect.m_y + rect.m_height);
+            box.back = 1;
+            m_context->CopySubresourceRegion(
+                    staging.Get(), 0, 0, 0, 0, src->m_texture.Get(),
+                    D3D11CalcSubresource(UINT(op->rb.m_level), UINT(op->rb.m_layer),
+                                         srcDesc.MipLevels),
+                    &box);
+
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(m_context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+                lWarn() << "rhi/d3d11: readback staging map failed";
+                continue;
+            }
+
+            const uint32_t rowBytes = uint32_t(rect.width()) * 4;
+            op->result->m_format = src->m_format;
+            op->result->m_pixelSize = LSize<int>(rect.width(), rect.height());
+            op->result->m_data.resize(size_t(rowBytes) * size_t(rect.height()));
+            for (int row = 0; row < rect.height(); ++row) {
+                std::memcpy(op->result->m_data.data() + size_t(row) * rowBytes,
+                            static_cast<const uint8_t *>(mapped.pData)
+                                    + size_t(row) * mapped.RowPitch,
+                            rowBytes);
+            }
+            m_context->Unmap(staging.Get(), 0);
+            if (op->result->m_completed) {
+                op->result->m_completed();
+            }
+            continue;
+        }
+        if (op->type != LRhiResourceUpdateBatch::TextureOp::Upload) {
             continue;
         }
         auto dst = std::dynamic_pointer_cast<LRhiD3d11Texture>(op->dst);

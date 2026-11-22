@@ -19,6 +19,7 @@ LK_NAMESPACE_BEGIN
 struct L3DRenderView
 {
     std::shared_ptr<L3DBackendMeshData> mesh;
+    std::shared_ptr<L3DBackendSkinData> skin;
     std::shared_ptr<L3DBackendMaterialData> material;
     LMatrix4x4 worldMatrix;
 };
@@ -38,7 +39,16 @@ public:
 
     bool initialize(const std::shared_ptr<LRhi> &rhi,
                     const std::shared_ptr<LWindow> &window);
+    // 离屏模式：渲染到外部 LRhiWidget 提供的纹理目标，不创建 swapchain / 渲染线程。
+    bool initializeOffscreen(const std::shared_ptr<LRhi> &rhi,
+                             const std::shared_ptr<LRhiTextureRenderTarget> &target,
+                             const LSize<int> &pixelSize);
+    bool setOffscreenTarget(const std::shared_ptr<LRhiTextureRenderTarget> &target,
+                            const LSize<int> &pixelSize);
     void shutdown();
+
+    // 在外部已经 beginPass 的命令缓冲中录制一帧。
+    void renderExternal(const L3DBackendScene &scene, LRhiCommandBuffer *commandBuffer);
 
     // 逻辑线程：从后端快照构建一帧数据并投递到队列。
     void prepareAndEnqueue(const L3DBackendScene &scene);
@@ -65,6 +75,11 @@ private:
     L3DFrameData prepareFrame(const L3DBackendScene &scene);
     // 渲染线程：执行全部 RHI 绘制。
     void submitFrame(const L3DFrameData &frame);
+    bool targetAvailable() const;
+    void uploadFrameBuffers(const L3DFrameData &frame);
+    void recordFrame(const L3DFrameData &frame,
+                     LRhiCommandBuffer *commandBuffer,
+                     const LSize<int> &pixelSize);
 
     void startRenderThread();
     void stopRenderThread();
@@ -72,12 +87,17 @@ private:
 
     std::shared_ptr<LRhi> m_rhi;
     std::shared_ptr<LRhiSwapChain> m_swapChain;
+    std::shared_ptr<LRhiTextureRenderTarget> m_renderTarget;
+    std::shared_ptr<LRhiRenderPassDescriptor> m_renderPass;
+    LSize<int> m_targetSize;
+    bool m_offscreen{false};
     std::shared_ptr<LRhiBuffer> m_vertexBuffer;
     std::shared_ptr<LRhiBuffer> m_indexBuffer;
     std::shared_ptr<LRhiTexture> m_texture;
     std::shared_ptr<LRhiSampler> m_sampler;
     std::shared_ptr<LRhiShaderResourceBindings> m_srb;
     LShader m_vertexShader;
+    LShader m_skinVertexShader;
     LShader m_fragmentShader;
     std::shared_ptr<LRhiGraphicsPipeline> m_defaultPipeline;
     std::map<L3DPipelineKey, std::shared_ptr<LRhiGraphicsPipeline> > m_pipelineCache;
@@ -89,6 +109,14 @@ private:
         uint64_t version{0};
     };
     std::unordered_map<uint64_t, TextureEntry> m_textureCache;
+
+    // 每个批次一个独立常量缓冲，避免同一帧内重复 Map 覆盖前一批次的调色板。
+    struct SkinBatchEntry {
+        std::shared_ptr<LRhiBuffer> uniformBuffer;
+        std::shared_ptr<LRhiShaderResourceBindings> srb;
+        uint64_t textureId{0};
+    };
+    std::vector<SkinBatchEntry> m_skinBatchCache;
 
     uint32_t m_maxVertices{4096};
     uint32_t m_maxIndices{12288};

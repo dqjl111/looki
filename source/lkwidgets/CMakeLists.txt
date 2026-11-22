@@ -23,6 +23,12 @@ foreach(subdir ${looki_WIDGETSDIRS})
     list(APPEND LKWIDGETS_HEADERS ${TMP_HEADERS})
 endforeach()
 
+# LRhiWidget 依赖 lkgui/rhi；3D 关闭时不编译该源文件。
+if(NOT looki_BUILD_3D)
+    list(REMOVE_ITEM LKWIDGETS_SOURCES ${looki_SOURCE_DIR}/lkwidgets/core/lrhiwidget.cpp)
+    list(REMOVE_ITEM LKWIDGETS_HEADERS ${looki_SOURCE_DIR}/lkwidgets/core/lrhiwidget.h)
+endif()
+
 target_include_directories(lkwidgets PRIVATE ${looki_SOURCE_DIR})
 target_sources(lkwidgets PRIVATE ${LKWIDGETS_SOURCES} ${LKWIDGETS_HEADERS})
 target_link_libraries(lkwidgets lkgui lkcore ${looki_DEPEND_LIBRARIES})

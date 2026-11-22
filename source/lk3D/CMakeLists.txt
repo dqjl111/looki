@@ -27,4 +27,4 @@ endforeach()
 
 target_include_directories(lk3D PRIVATE ${looki_SOURCE_DIR})
 target_sources(lk3D PRIVATE ${LK3D_SOURCES} ${LK3D_HEADERS})
-target_link_libraries(lk3D lkgui lkcore ${looki_DEPEND_LIBRARIES})
+target_link_libraries(lk3D lkgui lkwidgets lkcore ${looki_DEPEND_LIBRARIES})

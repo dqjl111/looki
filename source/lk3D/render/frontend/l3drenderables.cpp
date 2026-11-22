@@ -13,7 +13,8 @@ L3DMesh::Vertex makeVertex(float x, float y, float z,
                            float u, float v,
                            float nx, float ny, float nz)
 {
-    return L3DMesh::Vertex{x, y, z, 1.0f, r, g, b, a, u, v, nx, ny, nz};
+    return L3DMesh::Vertex{x, y, z, 1.0f, r, g, b, a, u, v, nx, ny, nz,
+                           {0, 0, 0, 0}, {1.0f, 0.0f, 0.0f, 0.0f}};
 }
 } // namespace
 

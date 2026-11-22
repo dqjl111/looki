@@ -504,9 +504,6 @@ private:
             flags &= ~LFlags<LWindowType>(LWindowType::WindowStaysOnTopHint);
         }
         w->setFlags(flags);
-        if (w->handle() != nullptr) {
-            w->handle()->setWindowFlags(flags);
-        }
     }
 
     void onAspect(bool)

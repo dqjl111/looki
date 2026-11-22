@@ -1,4 +1,5 @@
 #include "lk3D/l3dwindow.h"
+#include "lk3D/core/l3danimation.h"
 #include "lkcore/ldebug.h"
 
 LK_NAMESPACE_BEGIN
@@ -30,10 +31,13 @@ bool L3DWindow::initialize(LRhi::Implementation backend)
         return false;
     }
 
+    m_animationAspect = makeInit<L3DAnimationAspect>();
+
     m_renderAspect = makeInit<L3DRenderAspect>();
     m_renderAspect->setRenderer(m_renderer);
 
     m_engine = makeInit<L3DAspectEngine>();
+    m_engine->registerAspect(m_animationAspect);
     m_engine->registerAspect(m_renderAspect);
     return true;
 }

@@ -41,6 +41,14 @@ std::shared_ptr<LWindow> LWindow::fromWinId(WId id)
     return window;
 }
 
+void LWindow::setFlags(LFlags<LWindowType> flags)
+{
+    m_windowFlags = flags;
+    if (m_platformWindow != nullptr) {
+        m_platformWindow->setWindowFlags(flags);
+    }
+}
+
 void LWindow::setFlag(LWindowType flag, bool on)
 {
     if (on){
@@ -129,12 +137,22 @@ void LWindow::setVisible(bool isVisible)
         //emit q->visibleChanged(visible);
         updateVisibility();
     } else if (platWin != nullptr) {
+        // 逻辑状态已经是可见时，仍需要把可见性重新下发给平台窗口。
+        // 典型场景：窗口先被标记为 visible，reparent 后 HWND 仍是隐藏的。
+        if (m_visible && m_platformWindow != nullptr) {
+            m_platformWindow->setVisible(true);
+        }
         return;
     }
 
     if (platWin != nullptr) {
         std::shared_ptr<LWindow> pWin = m_parentWindow.lock();
         if (pWin && pWin->handle() != nullptr){
+            // 父窗口已存在时也必须把可见性下发到平台子窗口，
+            // 否则 reparent 后的 HWND 会一直保持隐藏状态。
+            if (m_platformWindow != nullptr) {
+                m_platformWindow->setVisible(m_visible);
+            }
             return;
         }
 
@@ -147,27 +165,6 @@ void LWindow::setVisible(bool isVisible)
     std::shared_ptr<LWindow> tThis = getPtrT<LWindow>();
 
     if (m_visible) {
-        // remove posted quit events when showing a new window
-        //LCoreApplication::removePostedEvents(qApp, LEvent::Quit);
-
-        if (m_type == Window) {
-            /*LGuiApplication *app_priv = LGuiApplication::guiInst();
-            std::string &firstWindowTitle = app_priv->m_firstWindowTitle;
-            if (!firstWindowTitle.isEmpty()) {
-                setTitle(firstWindowTitle);
-                firstWindowTitle = "";
-            }
-            if (!app_priv->m_forcedWindowIcon.isNull())
-                setIcon(app_priv->m_forcedWindowIcon);
-
-            // Handling of the -qwindowgeometry, -geometry command line arguments
-            static bool geometryApplied = false;
-            if (!geometryApplied) {
-                geometryApplied = true;
-                LGuiApplication::applyWindowGeometrySpecificationTo(q);
-            }*/
-        }
-
         std::shared_ptr<LEvent> showEvent = std::make_shared<LEvent>(LEvent::Show);
         LGuiApplication::sendEvent(tThis, showEvent);
     }

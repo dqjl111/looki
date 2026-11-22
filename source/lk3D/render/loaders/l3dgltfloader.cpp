@@ -1,15 +1,19 @@
 #include "lk3D/render/loaders/l3dgltfloader.h"
 
+#include "lk3D/core/l3danimation.h"
 #include "lk3D/core/l3dtransform.h"
 #include "lk3D/render/frontend/l3drenderables.h"
+#include "lk3D/render/frontend/l3dskinning.h"
 #include "lk3D/render/frontend/l3dtextures.h"
 #include "lkcore/io/liofileman.h"
 #include "lkcore/io/ljson.h"
 #include "lkcore/ldebug.h"
 #include "lkgui/image/limagereader.h"
 
+#include <algorithm>
 #include <cmath>
 #include <ios>
+#include <unordered_map>
 #include <unordered_set>
 
 LK_NAMESPACE_BEGIN
@@ -23,6 +27,13 @@ struct Document {
     std::vector<std::vector<uint8_t> > buffers;
     std::string baseDir;
 };
+
+struct NodeRecord {
+    std::shared_ptr<L3DEntity> entity;
+    std::vector<std::shared_ptr<L3DEntity> > primitives;
+};
+
+using NodeMap = std::unordered_map<int, NodeRecord>;
 
 std::vector<uint8_t> readFileBytes(const std::string &path)
 {
@@ -180,6 +191,31 @@ bool readAccessor(const Document &doc, int accessorIndex,
     return true;
 }
 
+// WEIGHTS_0 可以是 normalized 整数，readAccessor 只返回原始数值，这里按 componentType 归一化。
+void normalizeWeights(const Document &doc, int accessorIndex, std::vector<float> &weights)
+{
+    const LJson &accessors = doc.json["accessors"];
+    if (!accessors.isArray() || accessorIndex < 0
+            || size_t(accessorIndex) >= accessors.toArray().size()) {
+        return;
+    }
+    const LJson &accessor = accessors[size_t(accessorIndex)];
+    if (!accessor["normalized"].toBool()) {
+        return;
+    }
+    float maximum = 1.0f;
+    switch (accessor["componentType"].toInt()) {
+    case 5120: maximum = 127.0f; break;   // BYTE
+    case 5121: maximum = 255.0f; break;   // UNSIGNED_BYTE
+    case 5122: maximum = 32767.0f; break; // SHORT
+    case 5123: maximum = 65535.0f; break; // UNSIGNED_SHORT
+    default: return;
+    }
+    for (float &weight : weights) {
+        weight /= maximum;
+    }
+}
+
 bool getBufferViewBytes(const Document &doc, int bufferViewIndex, std::vector<uint8_t> &out)
 {
     const LJson &bufferViews = doc.json["bufferViews"];
@@ -303,10 +339,14 @@ std::shared_ptr<L3DMesh> loadPrimitive(const Document &doc, int meshIndex, int p
     std::vector<float> positions;
     std::vector<float> normals;
     std::vector<float> uvs;
+    std::vector<float> joints;
+    std::vector<float> weights;
     std::vector<float> rawIndices;
     int positionComponents = 3;
     int normalComponents = 3;
     int uvComponents = 2;
+    int jointComponents = 4;
+    int weightComponents = 4;
     int indexComponents = 1;
     if (!readAccessor(doc, attributes["POSITION"].toInt(), positions, positionComponents)
             || positionComponents < 3) {
@@ -317,6 +357,14 @@ std::shared_ptr<L3DMesh> loadPrimitive(const Document &doc, int meshIndex, int p
     }
     if (attributes["TEXCOORD_0"].isNumber()) {
         readAccessor(doc, attributes["TEXCOORD_0"].toInt(), uvs, uvComponents);
+    }
+    if (attributes["JOINTS_0"].isNumber()) {
+        readAccessor(doc, attributes["JOINTS_0"].toInt(), joints, jointComponents);
+    }
+    if (attributes["WEIGHTS_0"].isNumber()) {
+        const int weightsAccessor = attributes["WEIGHTS_0"].toInt();
+        readAccessor(doc, weightsAccessor, weights, weightComponents);
+        normalizeWeights(doc, weightsAccessor, weights);
     }
     if (primitive["indices"].isNumber()) {
         readAccessor(doc, primitive["indices"].toInt(), rawIndices, indexComponents);
@@ -333,6 +381,11 @@ std::shared_ptr<L3DMesh> loadPrimitive(const Document &doc, int meshIndex, int p
         vertex.pz = positions[i * size_t(positionComponents) + 2];
         vertex.pw = 1.0f;
         vertex.r = vertex.g = vertex.b = vertex.a = 1.0f;
+        vertex.jointIndices[0] = vertex.jointIndices[1] =
+                vertex.jointIndices[2] = vertex.jointIndices[3] = 0;
+        vertex.jointWeights[0] = 1.0f;
+        vertex.jointWeights[1] = vertex.jointWeights[2] =
+                vertex.jointWeights[3] = 0.0f;
         if (uvs.size() >= (i + 1) * size_t(uvComponents)) {
             vertex.u = uvs[i * size_t(uvComponents)];
             vertex.v = uvs[i * size_t(uvComponents) + 1];
@@ -343,6 +396,36 @@ std::shared_ptr<L3DMesh> loadPrimitive(const Document &doc, int meshIndex, int p
             vertex.nz = normals[i * 3 + 2];
         } else {
             vertex.nz = 1.0f;
+        }
+        if (!joints.empty()) {
+            const size_t jointBase = i * size_t(jointComponents);
+            for (int c = 0; c < 4 && c < jointComponents; ++c) {
+                if (jointBase + size_t(c) < joints.size()) {
+                    const float raw = joints[jointBase + size_t(c)];
+                    vertex.jointIndices[c] = uint16_t(std::max(0.0f, raw));
+                }
+            }
+            if (!weights.empty()) {
+                const size_t weightBase = i * size_t(weightComponents);
+                float total = 0.0f;
+                for (int c = 0; c < 4; ++c) {
+                    vertex.jointWeights[c] = 0.0f;
+                }
+                for (int c = 0; c < 4 && c < weightComponents; ++c) {
+                    if (weightBase + size_t(c) < weights.size()) {
+                        vertex.jointWeights[c] = std::max(0.0f,
+                                                          weights[weightBase + size_t(c)]);
+                        total += vertex.jointWeights[c];
+                    }
+                }
+                if (total > 1e-6f) {
+                    for (int c = 0; c < 4; ++c) {
+                        vertex.jointWeights[c] /= total;
+                    }
+                } else {
+                    vertex.jointWeights[0] = 1.0f;
+                }
+            }
         }
         vertices.push_back(vertex);
     }
@@ -378,22 +461,78 @@ LVector3D quaternionToEuler(float x, float y, float z, float w)
     return LVector3D(roll * degrees, pitch * degrees, yaw * degrees);
 }
 
-std::shared_ptr<L3DEntity> buildNode(const Document &doc, int nodeIndex,
-                                     std::unordered_set<int> &visited)
+void applyNodeMatrix(const LJson &node, const std::shared_ptr<L3DTransform> &transform)
 {
-    if (nodeIndex < 0 || visited.find(nodeIndex) != visited.end()) {
+    if (!node["matrix"].isArray()) {
+        return;
+    }
+    const LJson::array &values = node["matrix"].toArray();
+    if (values.size() < 16) {
+        return;
+    }
+    float raw[16];
+    for (int i = 0; i < 16; ++i) {
+        raw[i] = float(values[size_t(i)].toDouble());
+    }
+    // glTF MAT4 为列主序；该构造函数按列主序解释 raw。
+    const LMatrix4x4 matrix(raw, 4, 4);
+    const LVector4D translation = matrix.column(3);
+    transform->setPosition(LVector3D(translation.x(), translation.y(), translation.z()));
+
+    float scaleValues[3];
+    for (int c = 0; c < 3; ++c) {
+        const LVector4D column = matrix.column(c);
+        scaleValues[c] = std::sqrt(column.x() * column.x()
+                                   + column.y() * column.y()
+                                   + column.z() * column.z());
+        if (scaleValues[c] < 1e-6f) {
+            scaleValues[c] = 1.0f;
+        }
+    }
+    transform->setScale(LVector3D(scaleValues[0], scaleValues[1], scaleValues[2]));
+
+    LMatrix3x3 rotation;
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            rotation(row, col) = matrix(row, col) / scaleValues[col];
+        }
+    }
+    const LVector3D euler = LQuaternion::fromRotationMatrix(rotation).toEulerAngles();
+    const float degrees = 180.0f / kPi;
+    transform->setRotation(LVector3D(euler.x() * degrees,
+                                     euler.y() * degrees,
+                                     euler.z() * degrees));
+}
+
+std::shared_ptr<L3DEntity> buildNode(const Document &doc, int nodeIndex,
+                                     NodeMap &nodeMap, std::unordered_set<int> &building)
+{
+    if (nodeIndex < 0) {
         return nullptr;
     }
-    visited.insert(nodeIndex);
+    auto existing = nodeMap.find(nodeIndex);
+    if (existing != nodeMap.end()) {
+        return existing->second.entity;
+    }
+    if (building.find(nodeIndex) != building.end()) {
+        return nullptr;
+    }
     const LJson &nodes = doc.json["nodes"];
     if (!nodes.isArray() || size_t(nodeIndex) >= nodes.toArray().size()) {
         return nullptr;
     }
+    building.insert(nodeIndex);
+
     const LJson &node = nodes[size_t(nodeIndex)];
     std::shared_ptr<L3DEntity> entity = makeInit<L3DEntity>();
     if (node["name"].isString()) {
         entity->setName(node["name"].toString());
     }
+
+    NodeRecord record;
+    record.entity = entity;
+    nodeMap[nodeIndex] = record;
+    NodeRecord &recordRef = nodeMap[nodeIndex];
 
     std::shared_ptr<L3DTransform> transform = makeInit<L3DTransform>();
     if (node["translation"].isArray()) {
@@ -421,14 +560,7 @@ std::shared_ptr<L3DEntity> buildNode(const Document &doc, int nodeIndex,
                                           float(a[2].toDouble())));
         }
     }
-    if (node["matrix"].isArray()) {
-        const LJson::array &m = node["matrix"].toArray();
-        if (m.size() >= 16 && !node["translation"].isArray()) {
-            transform->setPosition(LVector3D(float(m[12].toDouble()),
-                                             float(m[13].toDouble()),
-                                             float(m[14].toDouble())));
-        }
-    }
+    applyNodeMatrix(node, transform);
     entity->addComponent(transform);
 
     if (node["mesh"].isNumber()) {
@@ -455,6 +587,7 @@ std::shared_ptr<L3DEntity> buildNode(const Document &doc, int nodeIndex,
                         primitiveEntity->addComponent(texture);
                     }
                     entity->pushChild(primitiveEntity);
+                    recordRef.primitives.push_back(primitiveEntity);
                 }
             }
         }
@@ -462,13 +595,216 @@ std::shared_ptr<L3DEntity> buildNode(const Document &doc, int nodeIndex,
 
     if (node["children"].isArray()) {
         for (const LJson &child : node["children"].toArray()) {
-            std::shared_ptr<L3DEntity> childEntity = buildNode(doc, child.toInt(), visited);
-            if (childEntity != nullptr) {
+            std::shared_ptr<L3DEntity> childEntity =
+                    buildNode(doc, child.toInt(), nodeMap, building);
+            if (childEntity != nullptr && childEntity->parent() == nullptr) {
                 entity->pushChild(childEntity);
             }
         }
     }
+
+    building.erase(nodeIndex);
     return entity;
+}
+
+struct JointRef {
+    int skeletonIndex{-1};
+    int jointIndex{-1};
+};
+
+// 解析 skins：创建骨架组件、关节索引，并把 skin matrix 引用挂到带蒙皮数据的 primitive 上。
+void attachSkins(const Document &doc, NodeMap &nodeMap,
+                 const std::shared_ptr<L3DEntity> &root,
+                 std::vector<std::shared_ptr<L3DSkeleton> > &skeletons,
+                 std::unordered_map<int, JointRef> &jointByNode)
+{
+    const LJson &nodes = doc.json["nodes"];
+    const LJson &skins = doc.json["skins"];
+    if (!skins.isArray()) {
+        return;
+    }
+
+    for (size_t s = 0; s < skins.toArray().size(); ++s) {
+        const LJson &skin = skins[size_t(s)];
+        const LJson &jointNodes = skin["joints"];
+        std::vector<std::shared_ptr<L3DEntity> > joints;
+        if (jointNodes.isArray()) {
+            joints.reserve(jointNodes.toArray().size());
+        }
+        std::vector<LMatrix4x4> inverseBindMatrices(joints.size());
+        if (jointNodes.isArray()) {
+            for (size_t j = 0; j < jointNodes.toArray().size(); ++j) {
+                const int nodeIndex = jointNodes[size_t(j)].toInt();
+                auto it = nodeMap.find(nodeIndex);
+                if (it == nodeMap.end() || it->second.entity == nullptr) {
+                    joints.push_back(nullptr);
+                    continue;
+                }
+                std::shared_ptr<L3DEntity> jointEntity = it->second.entity;
+                std::shared_ptr<L3DJoint> joint = jointEntity->component<L3DJoint>();
+                if (joint == nullptr) {
+                    joint = makeInit<L3DJoint>();
+                    jointEntity->addComponent(joint);
+                }
+                joint->setIndex(int(j));
+                std::shared_ptr<L3DTransform> jointTransform =
+                        jointEntity->component<L3DTransform>();
+                if (jointTransform != nullptr) {
+                    joint->setBindPose(
+                            jointTransform->position(),
+                            LQuaternion::fromEulerAngles(jointTransform->rotation()),
+                            jointTransform->scale3D());
+                }
+                joints.push_back(jointEntity);
+                jointByNode[nodeIndex] = JointRef{int(s), int(j)};
+
+                // 关节若不在场景层级中，需要挂到根实体，否则 worldMatrix 不会累乘。
+                if (jointEntity->parent() == nullptr) {
+                    root->pushChild(jointEntity);
+                }
+            }
+        }
+
+        inverseBindMatrices.resize(joints.size());
+        if (skin["inverseBindMatrices"].isNumber()) {
+            std::vector<float> raw;
+            int components = 0;
+            if (readAccessor(doc, skin["inverseBindMatrices"].toInt(), raw, components)
+                    && components == 16) {
+                for (size_t i = 0; i < joints.size(); ++i) {
+                    const size_t offset = i * 16;
+                    if (offset + 16 <= raw.size()) {
+                        inverseBindMatrices[i] = LMatrix4x4(raw.data() + offset, 4, 4);
+                    }
+                }
+            }
+        }
+
+        std::shared_ptr<L3DSkeleton> skeleton = makeInit<L3DSkeleton>();
+        skeleton->setJoints(joints);
+        skeleton->setInverseBindMatrices(inverseBindMatrices);
+        skeletons.push_back(skeleton);
+    }
+
+    for (auto &entry : nodeMap) {
+        const LJson &node = nodes[size_t(entry.first)];
+        if (!node["skin"].isNumber()) {
+            continue;
+        }
+        const int skinIndex = node["skin"].toInt();
+        if (skinIndex < 0 || size_t(skinIndex) >= skeletons.size()) {
+            continue;
+        }
+        for (const std::shared_ptr<L3DEntity> &primitive : entry.second.primitives) {
+            if (primitive == nullptr) {
+                continue;
+            }
+            std::shared_ptr<L3DSkin> skinComponent = makeInit<L3DSkin>();
+            skinComponent->setSkeleton(skeletons[size_t(skinIndex)]);
+            primitive->addComponent(skinComponent);
+        }
+    }
+}
+
+// 解析 animations：把每个动画通道转换为关节索引 + 关键帧曲线，并挂上播放器。
+void attachAnimations(const Document &doc,
+                      const std::vector<std::shared_ptr<L3DSkeleton> > &skeletons,
+                      const std::unordered_map<int, JointRef> &jointByNode,
+                      const std::shared_ptr<L3DEntity> &root)
+{
+    const LJson &animations = doc.json["animations"];
+    if (!animations.isArray()) {
+        return;
+    }
+
+    for (size_t animationIndex = 0; animationIndex < animations.toArray().size();
+         ++animationIndex) {
+        const LJson &animation = animations[animationIndex];
+        const LJson &channels = animation["channels"];
+        const LJson &samplers = animation["samplers"];
+        if (!channels.isArray() || !samplers.isArray()) {
+            continue;
+        }
+
+        std::vector<L3DAnimationClip::Channel> clipChannels;
+        int clipSkeletonIndex = -1;
+        float duration = 0.0f;
+
+        for (const LJson &channelJson : channels.toArray()) {
+            const int samplerIndex = channelJson["sampler"].toInt();
+            const int targetNode = channelJson["target"]["node"].toInt();
+            auto jointIt = jointByNode.find(targetNode);
+            if (samplerIndex < 0 || size_t(samplerIndex) >= samplers.toArray().size()
+                    || jointIt == jointByNode.end()) {
+                continue;
+            }
+            const JointRef &jointRef = jointIt->second;
+            if (clipSkeletonIndex < 0) {
+                clipSkeletonIndex = jointRef.skeletonIndex;
+            }
+            if (jointRef.skeletonIndex != clipSkeletonIndex) {
+                continue;
+            }
+
+            const LJson &sampler = samplers[size_t(samplerIndex)];
+            std::vector<float> times;
+            std::vector<float> output;
+            int timeComponents = 0;
+            int outputComponents = 0;
+            if (!readAccessor(doc, sampler["input"].toInt(), times, timeComponents)
+                    || !readAccessor(doc, sampler["output"].toInt(), output, outputComponents)) {
+                continue;
+            }
+            if (times.empty() || outputComponents < 3) {
+                continue;
+            }
+
+            const std::string path = channelJson["target"]["path"].toString();
+            const std::string interpolation = sampler["interpolation"].toString();
+            L3DAnimationClip::Channel channel;
+            channel.jointIndex = jointRef.jointIndex;
+            channel.path = path;
+            channel.interpolation = interpolation == "STEP"
+                    ? L3DAnimationClip::Interpolation::Step
+                    : L3DAnimationClip::Interpolation::Linear;
+            channel.keys.reserve(times.size());
+
+            const int valueComponents = path == "rotation" ? 4 : 3;
+            for (size_t i = 0; i < times.size(); ++i) {
+                // CUBICSPLINE 每个关键帧有 in/value/out 三段，取中间的 value。
+                const size_t keyIndex = interpolation == "CUBICSPLINE"
+                        ? i * 3 + 1 : i;
+                const size_t base = keyIndex * size_t(outputComponents);
+                if (base + size_t(valueComponents) > output.size()) {
+                    break;
+                }
+                L3DAnimationClip::Keyframe key;
+                key.time = times[i];
+                key.value = LVector4D(output[base], output[base + 1], output[base + 2],
+                                      valueComponents >= 4 ? output[base + 3] : 0.0f);
+                channel.keys.push_back(key);
+                duration = std::max(duration, key.time);
+            }
+            if (!channel.keys.empty()) {
+                clipChannels.push_back(channel);
+            }
+        }
+
+        if (clipChannels.empty() || clipSkeletonIndex < 0
+                || size_t(clipSkeletonIndex) >= skeletons.size()) {
+            continue;
+        }
+        std::shared_ptr<L3DAnimationClip> clip = makeInit<L3DAnimationClip>();
+        clip->setChannels(clipChannels);
+        clip->setDuration(duration);
+
+        std::shared_ptr<L3DAnimator> animator = makeInit<L3DAnimator>();
+        animator->setClip(clip);
+        animator->setSkeleton(skeletons[size_t(clipSkeletonIndex)]);
+        animator->setLooping(true);
+        animator->setPlaying(animationIndex == 0);
+        root->addComponent(animator);
+    }
 }
 
 } // namespace
@@ -509,7 +845,15 @@ L3DGlTFLoader::Result L3DGlTFLoader::loadFromMemory(
     std::shared_ptr<L3DEntity> root = makeInit<L3DEntity>();
     root->setName("glTF Scene");
 
-    std::unordered_set<int> visited;
+    NodeMap nodeMap;
+    std::unordered_set<int> building;
+    auto attachSceneNode = [&](int nodeIndex) {
+        std::shared_ptr<L3DEntity> node = buildNode(doc, nodeIndex, nodeMap, building);
+        if (node != nullptr && node->parent() == nullptr) {
+            root->pushChild(node);
+        }
+    };
+
     const int sceneIndex = json["scene"].isNumber() ? json["scene"].toInt() : 0;
     const LJson &scenes = json["scenes"];
     bool built = false;
@@ -518,10 +862,7 @@ L3DGlTFLoader::Result L3DGlTFLoader::loadFromMemory(
         const LJson &nodes = scenes[size_t(sceneIndex)]["nodes"];
         if (nodes.isArray()) {
             for (const LJson &nodeIndex : nodes.toArray()) {
-                std::shared_ptr<L3DEntity> node = buildNode(doc, nodeIndex.toInt(), visited);
-                if (node != nullptr) {
-                    root->pushChild(node);
-                }
+                attachSceneNode(nodeIndex.toInt());
             }
             built = true;
         }
@@ -530,13 +871,23 @@ L3DGlTFLoader::Result L3DGlTFLoader::loadFromMemory(
         const LJson &nodes = json["nodes"];
         if (nodes.isArray()) {
             for (size_t i = 0; i < nodes.toArray().size(); ++i) {
-                std::shared_ptr<L3DEntity> node = buildNode(doc, int(i), visited);
-                if (node != nullptr) {
-                    root->pushChild(node);
-                }
+                attachSceneNode(int(i));
             }
         }
     }
+
+    // 关节节点可能不在 scene 层级中，这里补齐所有节点再建立骨架关系。
+    const LJson &allNodes = json["nodes"];
+    if (allNodes.isArray()) {
+        for (size_t i = 0; i < allNodes.toArray().size(); ++i) {
+            buildNode(doc, int(i), nodeMap, building);
+        }
+    }
+
+    std::vector<std::shared_ptr<L3DSkeleton> > skeletons;
+    std::unordered_map<int, JointRef> jointByNode;
+    attachSkins(doc, nodeMap, root, skeletons, jointByNode);
+    attachAnimations(doc, skeletons, jointByNode, root);
 
     result.root = root;
     return result;

@@ -2,6 +2,7 @@
 #define L3DRENDERQUEUE_H
 
 #include "lkcore/lobject.h"
+#include "lkgui/math/lmatrix4x4.h"
 #include "lkgui/paint/lcolor.h"
 #include <condition_variable>
 #include <cstdint>
@@ -16,15 +17,25 @@ struct L3DPipelineKey
 {
     bool depthTest{true};
     bool depthWrite{true};
+    bool skinned{false};
     uint8_t blendMode{0};   // 0=None, 1=Alpha, 2=Additive
     uint8_t cullMode{0};    // 0=None, 1=Front, 2=Back
 
     uint32_t code() const
     {
         return (depthTest ? 1u : 0u) | (depthWrite ? 2u : 0u)
-                | (uint32_t(blendMode) << 2) | (uint32_t(cullMode) << 5);
+                | (uint32_t(blendMode) << 2) | (uint32_t(cullMode) << 5)
+                | (skinned ? 128u : 0u);
     }
     bool operator<(const L3DPipelineKey &other) const { return code() < other.code(); }
+};
+
+// GPU 蒙皮批次的矩阵数据：由逻辑线程计算，渲染线程写入常量缓冲。
+struct L3DSkinBatchData
+{
+    bool skinned{false};
+    LMatrix4x4 mvp;
+    std::vector<LMatrix4x4> jointMatrices;
 };
 
 // 一个绘制批次：引用顶点/索引缓冲中的一段，使用指定管线状态。
@@ -34,6 +45,7 @@ struct L3DBatch
     uint32_t indexCount{0};
     L3DPipelineKey state;
     uint64_t textureId{0};   // 0 表示使用默认棋盘格纹理
+    L3DSkinBatchData skin;
 };
 
 // 归一化视口矩形（FrameGraph 的 L3DViewport 产出）。
@@ -60,7 +72,9 @@ struct L3DTextureUpload
 // 不含任何 RHI 对象句柄，可安全跨线程传递。
 struct L3DFrameData
 {
-    std::vector<float> vertexData;    // 交错顶点：pos4 + color4 + uv2 + normal3 = 13 floats
+    // 交错顶点：pos4 + color4 + uv2 + normal3 + weights4 + indices4 = 21 floats。
+    // 非蒙皮网格的 POSITION 直接存 clip space；蒙皮网格存局部坐标，由 VS 做 skin + MVP。
+    std::vector<float> vertexData;
     std::vector<uint16_t> indexData;
     std::vector<L3DBatch> batches;    // 按管线状态 + 纹理分组的绘制批次
     std::vector<L3DTextureUpload> textureUploads;

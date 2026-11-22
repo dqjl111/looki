@@ -22,9 +22,13 @@ public:
 
     std::chrono::milliseconds interval() const;
     bool isRepeated() const;
-    void start(std::chrono::milliseconds ms, bool repeated = true);
-    inline void start(int ms, bool repeated = true){
+    void start(std::chrono::milliseconds ms);
+    void start(std::chrono::milliseconds ms, bool repeated);
+    inline void start(int ms, bool repeated){
         start(std::chrono::milliseconds(ms), repeated);
+    }
+    inline void start(int ms){
+        start(std::chrono::milliseconds(ms));
     }
     void start();
     void stop();
