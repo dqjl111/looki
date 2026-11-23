@@ -204,6 +204,8 @@ protected:
         setupScene();
 
         m_timer = makeInit<LTimer>();
+        // L3DRhiWidget 的 renderOnce() 会直接读写 RHI 资源和 m_pixels，
+        // 必须留在 GUI 线程；交互 resize 期间的 Queued 事件由平台层泵送。
         m_timer->sigTimeout.connect(this, &LSkinnedMeshDemoWindow::onTick,
                                     ConnectionType::Queued);
         m_timer->start(std::chrono::milliseconds(16), true);

@@ -671,6 +671,15 @@ bool LWindowsCtx::windowsProc(HWND hwnd, UINT message, LWindows::WindowsEventTyp
     }
     case LWindows::ResizeEvent:{
         platformWindow->handleResized(static_cast<int>(wParam));
+        // Windows 的交互式 resize/move 会进入系统模态循环，期间不会回到
+        // 应用自己的事件循环，导致定时器等 Queued 事件停摆。这里在 WM_SIZE
+        // 中主动处理一次框架内部 Posted 事件，保持 GUI 线程渲染继续推进。
+        if (platformWindow->isVisible()
+            && !platformWindow->testFlag(LWindowsWin::WithinCreate)) {
+            if (std::shared_ptr<LEventDispatcher> dispatcher = LEventDispatcher::instance()) {
+                dispatcher->LEventDispatcher::processEvents(LProcessEvents::ExcludeUserInput);
+            }
+        }
         return true;
     }
     case LWindows::QuerySizeHints:{
