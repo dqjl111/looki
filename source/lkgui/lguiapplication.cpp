@@ -55,6 +55,11 @@ enum class LMouseMasks : uint32_t{
 LGuiApplication::LGuiApplication(int &aargc, char **aargv) :LCoreApplication(aargc, aargv){
 }
 
+LGuiApplication::~LGuiApplication()
+{
+    LTexture::releaseCache();
+}
+
 std::shared_ptr<LScreen> LGuiApplication::primaryScreen()
 {
     if (m_screens.empty()){

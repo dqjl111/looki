@@ -672,6 +672,12 @@ void LTexture::paint(LPainter *painter, const LRect<int> &rect, LFlags<LAlignmen
     painter->drawPixmap(alignedRect.toRectF(), px, LRect<double>());
 }
 
+void LTexture::releaseCache()
+{
+    m_cachedPixmaps.clear();
+    m_cachedSizedPixmaps.clear();
+}
+
 void LTexture::initRect()
 {
     std::shared_ptr<LPixmap> pix = getNormal();

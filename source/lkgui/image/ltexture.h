@@ -176,6 +176,8 @@ public:
                && (m_pixmaps->m_normal == nullptr || m_rect.isEmpty())
                && (m_pixmaps->m_gradient != nullptr && m_pixmaps->m_gradient->m_type != LGradient::Type::No);
     }
+
+    static void releaseCache();
 protected:
     std::shared_ptr<LTexturePixmaps> m_pixmaps;
 
