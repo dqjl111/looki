@@ -1,4 +1,4 @@
-#include "laudiodata.h"
+﻿#include "laudiodata.h"
 #include "lkcore/ldebug.h"
 #include <algorithm>
 #include "lkmedia/lsound.h"
@@ -64,7 +64,7 @@ void LAudioEngineData::setEngineData(uint8_t type, std::shared_ptr<LAudioEngineD
 LSoundData::LSoundData(const std::filesystem::path& filePath,
                        uint8_t type,
                        std::shared_ptr<LAudioEngineData> ed)
-    : m_type(type), m_path(filePath.string())
+    : m_path(filePath.string()),m_type(type)
 {
     if(ed == nullptr){
         ed = LAudioEngineData::engineData(type);

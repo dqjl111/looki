@@ -61,6 +61,7 @@ protected:
     std::list<std::shared_ptr<LAsyncEvent> >m_events;
     std::atomic<State> m_state = Stopped;
     bool m_requiresCoreApplication = true;
+    bool m_isAllEventLazy = true;
 
     friend class LEventDispatcher;
     friend class LEventLoop;

@@ -132,6 +132,21 @@ void LPlatformWindow::lower()
 
 }
 
+void LPlatformWindow::requestUpdate()
+{
+
+}
+
+void LPlatformWindow::deliverUpdateRequest()
+{
+    std::shared_ptr<LWindow> w = window();
+    if (w == nullptr){
+        return;
+    }
+    w->m_updateRequestPending = false;
+    LCoreApplication::postEvent(w, std::make_shared<LEvent>(LEvent::UpdateRequest));
+}
+
 
 std::shared_ptr<LScreen> LPlatformWindow::initialGeometry(const std::shared_ptr<LWindow> w,
                                             const LRect<int> &initGeo,

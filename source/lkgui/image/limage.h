@@ -312,7 +312,7 @@ public:
         return m_nbytes;
     }
 
-    std::shared_ptr<LImage> copy(const LRect<int>& r) const;
+    std::shared_ptr<LImage> copy(const LRect<int>& r = LRect<int>()) const;
     LImage &operator=(const LImage &src);
 
     inline std::shared_ptr<LImage> scaled(int w, int h,
@@ -350,6 +350,9 @@ public:
         return m_offset;
     }
     void setOffset(const LPoint<int>& off);
+    bool reinterpretAsFormat(Format f);
+
+
     static LTransform2D trueMatrix(const LTransform2D &, int w, int h);
     static std::shared_ptr<LImage> rotated90(const std::shared_ptr<LImage> src);
     static std::shared_ptr<LImage> rotated180(const std::shared_ptr<LImage> src);
@@ -361,8 +364,6 @@ public:
 
     static Format maybeAlphaVersionWithSameDepth(Format format);
     static int depthForFormat(Format format);
-
-
 protected:
     virtual int metric(Metric metric) const override;
 

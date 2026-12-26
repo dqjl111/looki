@@ -14,8 +14,14 @@ public:
     LIThreadData::State state();
     std::shared_ptr<LIThreadData> threadData();
     virtual bool isMain();
-protected:
+protected:    
     std::shared_ptr<LIThreadData> m_threadData;
+    inline std::mutex& eventMutex(){
+        return m_threadData->m_eventMutex;
+    }
+    inline std::condition_variable& cond(){
+        return m_threadData->m_cond;
+    }
 };
 
 class LKCOREDEF LMainThread : public LIThread{

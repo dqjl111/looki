@@ -94,54 +94,6 @@ static inline std::wstring getCompositionString(HIMC himc, DWORD dwIndex)
     return ret;
 }
 
-// Determine the converted string range as pair of start/length to be selected.
-static inline void getCompositionStringConvertedRange(HIMC himc, int *selStart, int *selLength)
-{
-    // Find the range of bytes with ATTR_TARGET_CONVERTED set.
-    *selStart = *selLength = 0;
-    auto attrLength = ImmGetCompositionStringW(himc, GCS_COMPATTR, nullptr, 0);
-    if (attrLength > 0){
-        std::vector<char> attrBuffer(attrLength);
-        attrLength = ImmGetCompositionStringW(himc, GCS_COMPATTR, attrBuffer.data(), attrLength);
-        int start = 0;
-        while (start < attrLength && !(attrBuffer[start] & ATTR_TARGET_CONVERTED)){
-            start++;
-        }
-        if (start < attrLength) {
-            int end = start + 1;
-            while (end < attrLength && (attrBuffer[end] & ATTR_TARGET_CONVERTED)){
-                end++;
-            }
-            *selStart = start;
-            *selLength = end - start;
-        }
-    }
-}
-
-
-enum StandardFormat {
-    PreeditFormat,
-    SelectionFormat
-};
-
-//static inline LTextCharFormat standardFormat(StandardFormat format)
-static inline LTextFormat standardFormat(StandardFormat format)
-{
-   LTextCharFormat result;
-   switch (format) {
-   case PreeditFormat:
-       result.setUnderlineStyle(LTextCharFormat::DashUnderline);
-       break;
-   case SelectionFormat: {
-       const std::shared_ptr<LPalette> palette = LGuiApplication::palette();
-       result.setBackground(palette->text());
-       result.setForeground(palette->window());
-       break;
-   }
-   }
-   return result;
-}
-
 bool LWindowsInputCtx::composition(HWND hwnd, LPARAM lParamIn)
 {
     const int lParam = int(lParamIn);
@@ -382,7 +334,6 @@ void LWindowsInputCtx::reset()
 
 void LWindowsInputCtx::showInputPanel()
 {
-    lWarn() << "showInputPanel";
     if (!inputMethodAccepted()){
         return;
     }
@@ -446,7 +397,6 @@ void LWindowsInputCtx::invokeAction(LInputMethod::Action action, int cursorPosit
 std::wstring LWindowsInputCtx::lcidToLocaleName(LCID id)
 {
     WCHAR strNameBuffer[LOCALE_NAME_MAX_LENGTH];
-    DWORD error = ERROR_SUCCESS;
     if (LCIDToLocaleName(id, strNameBuffer, LOCALE_NAME_MAX_LENGTH, 0) == 0)
     {
         lWarn() << "LCID "<< uint32_t(id) << " to locale name error: " << GetLastError();

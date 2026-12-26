@@ -18,6 +18,7 @@ public:
                        const LPoint<int> &offset) override;
 
     void resize(const LSize<int> &size, const std::shared_ptr<LRegion> region) override;
+    virtual std::shared_ptr<LImage> toImage() const override;
 };
 
 LK_NAMESPACE_END

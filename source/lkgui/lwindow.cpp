@@ -655,8 +655,18 @@ void LWindow::create(bool recursive, WId nativeHandle)
 //    LGuiApplication::sendEvent(q, &e);
 
     if (needsUpdate){
-//        requestUpdate();
+        requestUpdate();
     }
+}
+
+void LWindow::requestUpdate()
+{
+    if (m_platformWindow == nullptr) {
+        m_updateRequestPending = true;
+        return;
+    }
+    m_updateRequestPending = false;
+    m_platformWindow->requestUpdate();
 }
 
 std::shared_ptr<LPlatformSurface> LWindow::surfaceHandle() const

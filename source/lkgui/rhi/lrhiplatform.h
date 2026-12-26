@@ -15,11 +15,6 @@ struct LKGUIDEF LRhiNullNativeHandles : public LRhiNativeHandles
 
 
 #ifdef WIN32
-struct LKGUIDEF LRhiD3D12InitParams : public LRhiInitParams
-{
-    bool enableDebugLayer = false;
-};
-
 struct LKGUIDEF LRhiD3D12NativeHandles : public LRhiNativeHandles
 {
     // to import a device
@@ -35,16 +30,6 @@ struct LKGUIDEF LRhiD3D12NativeHandles : public LRhiNativeHandles
 struct LKGUIDEF LRhiD3D12CommandBufferNativeHandles : public LRhiNativeHandles
 {
     void *commandList = nullptr; // ID3D12GraphicsCommandList1
-};
-
-// ---------------------------------------------------------------------------
-// D3D11 后端
-// ---------------------------------------------------------------------------
-struct LKGUIDEF LRhiD3D11InitParams : public LRhiInitParams
-{
-    bool enableDebugLayer = false;
-    /** 允许用 D3DCompile 现场编译 HLSL（关掉则只接受预编译 DXBC） */
-    bool compileHlsl = true;
 };
 
 struct LKGUIDEF LRhiD3D11NativeHandles : public LRhiNativeHandles

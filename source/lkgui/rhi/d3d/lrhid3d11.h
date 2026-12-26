@@ -1,4 +1,4 @@
-#ifndef LRHID3D11_H
+﻿#ifndef LRHID3D11_H
 #define LRHID3D11_H
 
 #include "lkgui/rhi/lrhiimplementation.h"
@@ -24,8 +24,8 @@ LK_NAMESPACE_BEGIN
  *  - 资源由驱动在引用计数归零时释放，不需要 descriptor heap 与显存分配器。
  */
 class LRhiD3d11;
-class LRhiD3d11CommandBuffer;
-class LRhiD3d11GraphicsPipeline;
+class LD3d11CommandBuffer;
+class LD3d11GraphicsPipeline;
 
 // ---------------------------------------------------------------------------
 // 小工具：COM 指针容器
@@ -36,11 +36,11 @@ using LD3D11ComPtr = Microsoft::WRL::ComPtr<T>;
 // ---------------------------------------------------------------------------
 // Buffer
 // ---------------------------------------------------------------------------
-class LRhiD3d11Buffer : public LRhiBuffer
+class LD3d11Buffer : public LRhiBuffer
 {
 public:
-    LRhiD3d11Buffer(std::shared_ptr<LRhiImplementation> rhi, Type type, UsageFlags usage, uint32_t size);
-    ~LRhiD3d11Buffer() override;
+    LD3d11Buffer(std::shared_ptr<LRhiImplementation> rhi, Type type, UsageFlags usage, uint32_t size);
+    ~LD3d11Buffer() override;
 
     bool create() override;
     NativeBuffer nativeBuffer() override;
@@ -55,18 +55,21 @@ public:
     /** 动态缓冲的持久映射指针（D3D11_USAGE_DYNAMIC + MAP_WRITE_DISCARD） */
     char *m_mapped = nullptr;
     bool m_mappedThisFrame = false;
+    /** CPU 侧镜像：动态缓冲的多次局部更新先合并在这里，再整体上传 */
+    std::vector<uint8_t> m_dynData;
+    bool m_dynDirty = false;
 };
 
 // ---------------------------------------------------------------------------
 // Texture
 // ---------------------------------------------------------------------------
-class LRhiD3d11Texture : public LRhiTexture
+class LD3d11Texture : public LRhiTexture
 {
 public:
-    LRhiD3d11Texture(std::shared_ptr<LRhiImplementation> rhi, Format format,
+    LD3d11Texture(std::shared_ptr<LRhiImplementation> rhi, Format format,
                      const LSize<int> &pixelSize, int depth, int arraySize,
                      int sampleCount, Flags flags);
-    ~LRhiD3d11Texture() override;
+    ~LD3d11Texture() override;
 
     bool create() override;
     NativeTexture nativeTexture() override;
@@ -85,13 +88,13 @@ public:
 // ---------------------------------------------------------------------------
 // Sampler
 // ---------------------------------------------------------------------------
-class LRhiD3d11Sampler : public LRhiSampler
+class LD3d11Sampler : public LRhiSampler
 {
 public:
-    LRhiD3d11Sampler(std::shared_ptr<LRhiImplementation> rhi,
+    LD3d11Sampler(std::shared_ptr<LRhiImplementation> rhi,
                      Filter magFilter, Filter minFilter, Filter mipmapMode,
                      AddressMode u, AddressMode v, AddressMode w);
-    ~LRhiD3d11Sampler() override;
+    ~LD3d11Sampler() override;
 
     bool create() override;
     void destroySampler();
@@ -102,13 +105,13 @@ public:
 // ---------------------------------------------------------------------------
 // RenderBuffer（深度/颜色后备缓冲，主要用于交换链）
 // ---------------------------------------------------------------------------
-class LRhiD3d11RenderBuffer : public LRhiRenderBuffer
+class LD3d11RenderBuffer : public LRhiRenderBuffer
 {
 public:
-    LRhiD3d11RenderBuffer(std::shared_ptr<LRhiImplementation> rhi, Type type,
+    LD3d11RenderBuffer(std::shared_ptr<LRhiImplementation> rhi, Type type,
                           const LSize<int> &pixelSize, int sampleCount,
                           bool usedWithSwapChainOnly, LRhiTexture::Format backingFormatHint);
-    ~LRhiD3d11RenderBuffer() override;
+    ~LD3d11RenderBuffer() override;
 
     bool create() override;
     LRhiTexture::Format backingFormat() const override;
@@ -122,10 +125,10 @@ public:
 // ---------------------------------------------------------------------------
 // RenderPassDescriptor / RenderTarget
 // ---------------------------------------------------------------------------
-class LRhiD3d11RenderPassDescriptor : public LRhiRenderPassDescriptor
+class LD3d11RenderPassDescriptor : public LRhiRenderPassDescriptor
 {
 public:
-    explicit LRhiD3d11RenderPassDescriptor(std::shared_ptr<LRhiImplementation> rhi);
+    explicit LD3d11RenderPassDescriptor(std::shared_ptr<LRhiImplementation> rhi);
 
     bool isCompatible(const std::shared_ptr<LRhiRenderPassDescriptor> other) const override;
     std::shared_ptr<LRhiRenderPassDescriptor> newCompatibleRenderPassDescriptor() const override;
@@ -136,10 +139,10 @@ public:
     int m_sampleCount = 1;
 };
 
-class LRhiD3d11TextureRenderTarget : public LRhiTextureRenderTarget
+class LD3d11TextureRenderTarget : public LRhiTextureRenderTarget
 {
 public:
-    LRhiD3d11TextureRenderTarget(std::shared_ptr<LRhiImplementation> rhi,
+    LD3d11TextureRenderTarget(std::shared_ptr<LRhiImplementation> rhi,
                                  const LRhiTextureRenderTargetDescription &desc,
                                  Flags flags);
 
@@ -161,21 +164,21 @@ public:
 // ---------------------------------------------------------------------------
 // SwapChain
 // ---------------------------------------------------------------------------
-class LRhiD3d11SwapChainRenderTarget : public LRhiSwapChainRenderTarget
+class LD3d11SwapChainRenderTarget : public LRhiSwapChainRenderTarget
 {
 public:
-    LRhiD3d11SwapChainRenderTarget(std::shared_ptr<LRhiImplementation> rhi,
+    LD3d11SwapChainRenderTarget(std::shared_ptr<LRhiImplementation> rhi,
                                    std::shared_ptr<LRhiSwapChain> swapchain);
     LSize<int> pixelSize() const override;
     float devicePixelRatio() const override { return 1.0f; }
     int sampleCount() const override;
 };
 
-class LRhiD3d11SwapChain : public LRhiSwapChain
+class LD3d11SwapChain : public LRhiSwapChain
 {
 public:
-    explicit LRhiD3d11SwapChain(std::shared_ptr<LRhiImplementation> rhi);
-    ~LRhiD3d11SwapChain() override;
+    explicit LD3d11SwapChain(std::shared_ptr<LRhiImplementation> rhi);
+    ~LD3d11SwapChain() override;
 
     std::shared_ptr<LRhiCommandBuffer> currentFrameCommandBuffer() override;
     std::shared_ptr<LRhiRenderTarget> currentFrameRenderTarget() override;
@@ -193,9 +196,9 @@ public:
     LD3D11ComPtr<ID3D11RenderTargetView> m_rtv;
     LD3D11ComPtr<ID3D11Texture2D> m_depthTexture;
     LD3D11ComPtr<ID3D11DepthStencilView> m_dsv;
-    std::shared_ptr<LRhiD3d11CommandBuffer> m_cb;
-    std::shared_ptr<LRhiD3d11SwapChainRenderTarget> m_rt;
-    std::shared_ptr<LRhiD3d11RenderPassDescriptor> m_passDesc;
+    std::shared_ptr<LD3d11CommandBuffer> m_cb;
+    std::shared_ptr<LD3d11SwapChainRenderTarget> m_rt;
+    std::shared_ptr<LD3d11RenderPassDescriptor> m_passDesc;
     LSize<int> m_pixelSize;
     LSize<int> m_requestedSize;
     bool m_valid = false;
@@ -204,10 +207,10 @@ public:
 // ---------------------------------------------------------------------------
 // CommandBuffer（立即模式，直接写 ID3D11DeviceContext）
 // ---------------------------------------------------------------------------
-class LRhiD3d11CommandBuffer : public LRhiCommandBuffer
+class LD3d11CommandBuffer : public LRhiCommandBuffer
 {
 public:
-    explicit LRhiD3d11CommandBuffer(std::shared_ptr<LRhiImplementation> rhi);
+    explicit LD3d11CommandBuffer(std::shared_ptr<LRhiImplementation> rhi);
 
     void resetRecording();
 
@@ -220,11 +223,11 @@ public:
 // ---------------------------------------------------------------------------
 // ShaderResourceBindings
 // ---------------------------------------------------------------------------
-class LRhiD3d11ShaderResourceBindings : public LRhiShaderResourceBindings
+class LD3d11ShaderResourceBindings : public LRhiShaderResourceBindings
 {
 public:
-    explicit LRhiD3d11ShaderResourceBindings(std::shared_ptr<LRhiImplementation> rhi);
-    ~LRhiD3d11ShaderResourceBindings() override;
+    explicit LD3d11ShaderResourceBindings(std::shared_ptr<LRhiImplementation> rhi);
+    ~LD3d11ShaderResourceBindings() override;
 
     bool create() override;
     void updateResources(bool bindingsAreSorted = false) override;
@@ -240,17 +243,19 @@ public:
 // ---------------------------------------------------------------------------
 // Pipeline
 // ---------------------------------------------------------------------------
-class LRhiD3d11GraphicsPipeline : public LRhiGraphicsPipeline
+class LD3d11GraphicsPipeline : public LRhiGraphicsPipeline
 {
 public:
-    explicit LRhiD3d11GraphicsPipeline(std::shared_ptr<LRhiImplementation> rhi);
-    ~LRhiD3d11GraphicsPipeline() override;
+    explicit LD3d11GraphicsPipeline(std::shared_ptr<LRhiImplementation> rhi);
+    ~LD3d11GraphicsPipeline() override;
 
     bool create() override;
     void destroyPipeline();
 
     LD3D11ComPtr<ID3D11InputLayout> m_inputLayout;
     LD3D11ComPtr<ID3D11VertexShader> m_vs;
+    LD3D11ComPtr<ID3D11HullShader> m_hs;
+    LD3D11ComPtr<ID3D11DomainShader> m_ds;
     LD3D11ComPtr<ID3D11PixelShader> m_ps;
     LD3D11ComPtr<ID3D11GeometryShader> m_gs;
     LD3D11ComPtr<ID3D11RasterizerState> m_rasterState;
@@ -261,11 +266,11 @@ public:
     UINT m_stencilRef = 0;
 };
 
-class LRhiD3d11ComputePipeline : public LRhiComputePipeline
+class LD3d11ComputePipeline : public LRhiComputePipeline
 {
 public:
-    explicit LRhiD3d11ComputePipeline(std::shared_ptr<LRhiImplementation> rhi);
-    ~LRhiD3d11ComputePipeline() override;
+    explicit LD3d11ComputePipeline(std::shared_ptr<LRhiImplementation> rhi);
+    ~LD3d11ComputePipeline() override;
 
     bool create() override;
     void destroyPipeline();
@@ -276,10 +281,10 @@ public:
 // ---------------------------------------------------------------------------
 // ShadingRateMap：D3D11 不支持可变着色率
 // ---------------------------------------------------------------------------
-class LRhiD3d11ShadingRateMap : public LRhiShadingRateMap
+class LD3d11ShadingRateMap : public LRhiShadingRateMap
 {
 public:
-    explicit LRhiD3d11ShadingRateMap(std::shared_ptr<LRhiImplementation> rhi);
+    explicit LD3d11ShadingRateMap(std::shared_ptr<LRhiImplementation> rhi);
 };
 
 // ---------------------------------------------------------------------------
@@ -288,7 +293,7 @@ public:
 class LRhiD3d11 : public LRhiImplementation
 {
 public:
-    LRhiD3d11(std::shared_ptr<LRhiD3D11InitParams> params,
+    LRhiD3d11(const LRhiInitParams& params,
               std::shared_ptr<LRhiD3D11NativeHandles> importDevice);
     ~LRhiD3d11() override;
 
@@ -405,23 +410,29 @@ public:
     std::vector<uint8_t> pipelineCacheData() override;
     void setPipelineCacheData(const std::vector<uint8_t> &data) override;
 
+    LShader guiVertexShader() override;
+    LShader guiFragmentShader()  override;
+
     // ---- 供各资源类使用的内部工具 ----
     ID3D11Device *device() const { return m_device.Get(); }
     ID3D11DeviceContext1 *context() const { return m_context.Get(); }
     IDXGIFactory2 *factory() const { return m_factory.Get(); }
-    std::shared_ptr<LRhiD3d11CommandBuffer> currentCommandBuffer() const { return m_cb; }
+    std::shared_ptr<LD3d11CommandBuffer> currentCommandBuffer() const { return m_cb; }
 
     /** LFormat -> DXGI_FORMAT */
     static DXGI_FORMAT toDxgiFormat(LRhiTexture::Format f);
     /** LShader 里取当前变体的 DXBC 字节码 */
     static bool shaderByteCode(const LShader &shader, LShaderKey key, std::vector<uint8_t> *out);
 
+    inline const LFlags<LRhiFlag>& rhiFlags(){
+        return m_rhiFlags;
+    }
 private:
     bool createDevice();
     void destroyDevice();
     bool createDefaultStates();
 
-    std::shared_ptr<LRhiD3D11InitParams> m_params;
+    LFlags<LRhiFlag> m_rhiFlags;
     std::shared_ptr<LRhiD3D11NativeHandles> m_import;
     LRhiD3D11NativeHandles m_native;
 
@@ -433,8 +444,8 @@ private:
     bool m_ownsDevice = true;
     bool m_deviceLost = false;
 
-    std::shared_ptr<LRhiD3d11CommandBuffer> m_cb;
-    std::shared_ptr<LRhiD3d11GraphicsPipeline> m_currentGraphicsPipeline;
+    std::shared_ptr<LD3d11CommandBuffer> m_cb;
+    std::shared_ptr<LD3d11GraphicsPipeline> m_currentGraphicsPipeline;
     LRhiDriverInfo m_driverInfo;
 };
 

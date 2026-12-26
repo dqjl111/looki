@@ -1,8 +1,7 @@
-#ifndef LRhiD3D12_H
+﻿#ifndef LRhiD3D12_H
 #define LRhiD3D12_H
 #include "lkgui/rhi/lrhiimplementation.h"
 #include "lkgui/rhi/lrhiplatform.h"
-#include "lkgui/lwindow.h"
 #include "lkcore/ldebug.h"
 
 #include <optional>
@@ -608,7 +607,7 @@ struct LD3D12Readback
 {
     // common
     int frameSlot = -1;
-    LRhiReadbackResult *result = nullptr;
+    std::shared_ptr<LRhiReadbackResult> result = nullptr;
     LD3D12StagingArea staging;
     uint32_t byteSize = 0;
     // textures
@@ -827,10 +826,12 @@ struct LD3D12TextureRenderTarget : public LRhiTextureRenderTarget
     bool create() override;
 
     LD3D12RenderTargetData d;
-    bool ownsRtv[LD3D12RenderTargetData::MAX_COLOR_ATTACHMENTS];
+    bool ownsRtv[LD3D12RenderTargetData::MAX_COLOR_ATTACHMENTS] = {};
     LD3D12Descriptor rtv[LD3D12RenderTargetData::MAX_COLOR_ATTACHMENTS];
     bool ownsDsv = false;
     LD3D12Descriptor dsv;
+    LD3D12ObjectHandle colorHandles[LD3D12RenderTargetData::MAX_COLOR_ATTACHMENTS];
+    LD3D12ObjectHandle depthHandle;
     friend class LRhiD3D12;
 };
 
@@ -899,6 +900,11 @@ struct LD3D12ShaderResourceBindings : public LRhiShaderResourceBindings
     LD3D12Descriptor samplerTable[LD3D12_FRAMES_IN_FLIGHT];
     uint32_t srvCount = 0;
     uint32_t samplerCount = 0;
+    int cbvTableRootParam = -1;
+    int srvTableRootParam = -1;
+    int samplerTableRootParam = -1;
+    uint32_t cbvCount = 0;
+    LD3D12Descriptor cbvTable[LD3D12_FRAMES_IN_FLIGHT];
     LD3D12GraphicsPipeline *lastUsedGraphicsPipeline = nullptr;
     LD3D12ComputePipeline *lastUsedComputePipeline = nullptr;
 
@@ -1065,7 +1071,6 @@ struct LD3D12SwapChain : public LRhiSwapChain
     void transitionBackBuffer(ID3D12GraphicsCommandList *cmdList, D3D12_RESOURCE_STATES state);
     void chooseFormats();
 
-    std::shared_ptr<LWindow> window = nullptr;
     IDXGISwapChain1 *sourceSwapChain1 = nullptr;
     IDXGISwapChain3 *swapChain = nullptr;
     LSize<int> pixelSize;
@@ -1126,7 +1131,7 @@ public:
     static const uint32_t SMALL_STAGING_AREA_BYTES_PER_FRAME = 16 * 1024 * 1024;
     static const uint32_t SHADER_VISIBLE_CBV_SRV_UAV_HEAP_PER_FRAME_START_SIZE = 16384;
 
-    LRhiD3D12(std::shared_ptr<LRhiD3D12InitParams> params,
+    LRhiD3D12(const LRhiInitParams& _params,
               std::shared_ptr<LRhiD3D12NativeHandles> importDevice = nullptr);
 
     virtual bool create(LFlags<LRhiFlag> flags) override;
@@ -1167,6 +1172,7 @@ public:
     virtual LRhi::FrameOpResult beginOffscreenFrame(std::shared_ptr<LRhiCommandBuffer> *cb, LRhi::BeginFrameFlags flags) override;
     virtual LRhi::FrameOpResult endOffscreenFrame(LRhi::EndFrameFlags flags) override;
     virtual LRhi::FrameOpResult finish() override;
+    void completeReadbacks();
 
     virtual void resourceUpdate(std::shared_ptr<LRhiCommandBuffer> cb, std::shared_ptr<LRhiResourceUpdateBatch> resourceUpdates) override;
 
@@ -1240,14 +1246,17 @@ public:
     virtual std::vector<uint8_t> pipelineCacheData() override;
     virtual void setPipelineCacheData(const std::vector<uint8_t> &data) override;
 
-    bool debugLayer = false;
+    virtual LShader guiVertexShader() override;
+    virtual LShader guiFragmentShader()  override;
+
+    uint8_t defaultVersion = 60;
+    LFlags<LRhiFlag> rhiFlags;
     UINT maxFrameLatency = 2; // 1-3, use 2 to keep CPU-GPU parallelism while reducing lag compared to tripple buffering
     ID3D12Device2 *dev = nullptr;
     D3D_FEATURE_LEVEL minimumFeatureLevel = D3D_FEATURE_LEVEL(0);
     LUID adapterLuid = {};
     bool importedDevice = false;
     bool importedCommandQueue = false;
-    LRhi::Flags rhiFlags;
     IDXGIFactory2 *dxgiFactory = nullptr;
     bool supportsAllowTearing = false;
     IDXGIAdapter1 *activeAdapter = nullptr;
@@ -1283,7 +1292,9 @@ public:
     LD3D12ShaderBytecodeCache shaderBytecodeCache;
     std::vector<LD3D12Readback> activeReadbacks;
     bool offscreenActive = false;
-    LD3D12CommandBuffer *offscreenCb[LD3D12_FRAMES_IN_FLIGHT] = {};
+    ID3D12CommandAllocator *offscreenAllocator = nullptr;
+    D3D12GraphicsCommandList *offscreenCmdList = nullptr;
+    std::shared_ptr<LD3D12CommandBuffer> offscreenCb;
     UINT shadingRateImageTileSize = 0;
 
     struct {

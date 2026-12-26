@@ -39,8 +39,22 @@ LRESULT L_WIN_CALLBACK LEventDispatcherWin::loukeWinInternalProc(HWND hwnd, UINT
     }
     switch (message) {
     case WM_LK_SENDPOSTEDEVENTS:{
-        winDispatcher->sendPostedEvents();
+        // 由 Windows 外部（模态 move/size 等）循环分发进来时，
+        // 若原生消息队列仍有内容，延后到 timer 再发 posted events，
+        // 避免饿死输入以及 render->update->postEvent->wakeUp 自激活锁
+        if (HIWORD(GetQueueStatus(QS_ALLEVENTS)) == 0) {
+            winDispatcher->sendPostedEvents();
+        } else {
+            winDispatcher->startPostedEventsTimer();
+        }
         return 0;
+    }
+    case WM_TIMER:{
+        if (wp == SendPostedEventsTimerId) {
+            winDispatcher->sendPostedEvents();
+            return 0;
+        }
+        return DefWindowProc(hwnd, message, wp, lp);
     }
     default:{
         return DefWindowProc(hwnd, message, wp, lp);
@@ -158,6 +172,10 @@ LEventDispatcherWin::LEventDispatcherWin()
 LEventDispatcherWin::~LEventDispatcherWin() {
 
     if (m_internalHwnd != nullptr) {
+        if (m_sendPostedEventsTimerId != 0) {
+            KillTimer(m_internalHwnd, m_sendPostedEventsTimerId);
+            m_sendPostedEventsTimerId = 0;
+        }
         DestroyWindow(m_internalHwnd);
         m_internalHwnd = nullptr;
     }
@@ -170,6 +188,17 @@ bool LEventDispatcherWin::processEvents(LFlags<LProcessEvents> flags)
     MSG msg;
     while (::PeekMessage(&msg, NULL, 0U, 0U, PM_REMOVE))
     {
+        // Qt QEventDispatcherWin32::processEvents: 不在本轮直接分发唤醒消息，
+        // 改为启动延迟定时器，避免 render->update->postEvent->wakeUp 自激活锁
+        if (msg.hwnd == m_internalHwnd && msg.message == WM_LK_SENDPOSTEDEVENTS) {
+            startPostedEventsTimer();
+            continue;
+        }
+        if (msg.hwnd == m_internalHwnd && msg.message == WM_TIMER
+            && msg.wParam == SendPostedEventsTimerId) {
+            continue;
+        }
+
         if (!filterNativeEvent(nativeEventType(), &msg, 0)) {
             ::TranslateMessage(&msg);
             ::DispatchMessage(&msg);
@@ -199,8 +228,25 @@ void LEventDispatcherWin::wakeUp()
 
 void LEventDispatcherWin::sendPostedEvents(LFlags<LProcessEvents> flags)
 {
+    if (m_sendPostedEventsTimerId != 0 && m_internalHwnd != nullptr) {
+        KillTimer(m_internalHwnd, m_sendPostedEventsTimerId);
+        m_sendPostedEventsTimerId = 0;
+    }
     m_wakeUps.store(false, std::memory_order::relaxed);
     LEventDispatcher::processEvents(flags);
+}
+
+void LEventDispatcherWin::startPostedEventsTimer()
+{
+    // 收到 WM_LK_SENDPOSTEDEVENTS，允许后续再次投递唤醒消息
+    m_wakeUps.store(false, std::memory_order::relaxed);
+    if (m_sendPostedEventsTimerId == 0 && m_internalHwnd != nullptr) {
+        // 延迟到原生消息队列清空后再发 posted events
+        m_sendPostedEventsTimerId = SetTimer(m_internalHwnd,
+                                             SendPostedEventsTimerId,
+                                             USER_TIMER_MINIMUM,
+                                             nullptr);
+    }
 }
 
 void LEventDispatcherWin::init()

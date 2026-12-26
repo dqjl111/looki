@@ -1,11 +1,9 @@
 ﻿#ifndef LWIDGETREPAINTMAN_H
 #define LWIDGETREPAINTMAN_H
-#include "lkcore/lobject.h"
 #include <list>
 #include "lkgui/lrect.h"
 #include "lkgui/paint/lregion.h"
 #include "lkgui/lbackingstore.h"
-//#include "lkgui/paint/
 
 LK_NAMESPACE_BEGIN
 
@@ -79,8 +77,15 @@ protected:
 
     void markNeedsFlush(std::shared_ptr<LWidget> widget, const std::shared_ptr<LRegion> region = nullptr);
     void flush();
-    void flush(std::shared_ptr<LWidget> widget, const std::shared_ptr<LRegion> region);
+    void flush(std::shared_ptr<LWidget> widget, const std::shared_ptr<LRegion> region, std::shared_ptr<LRhiBackingStoreInfoList> rhiInfo = nullptr);
     void updateStaticContentsSize();
+    void findAllTextureWidgetsRecursively(std::shared_ptr<LWidget> tlw, std::shared_ptr<LWidget> widget);
+    void findTextureWidgetsRecursively(std::shared_ptr<LWidget>  tlw,
+                                       std::shared_ptr<LWidget> widget,
+                                       std::shared_ptr<LRhiBackingStoreInfoList> widgetTextures,
+                                       std::list<std::shared_ptr<LWidget> >& nativeChildren);
+
+    std::shared_ptr<LRhiBackingStoreInfoList> widgetTexturesFor(std::shared_ptr<LWidget> widget);
 
     inline void checkDirty() const
     {
@@ -107,6 +112,7 @@ protected:
 
     std::shared_ptr<LRegion> m_topLevelNeedsFlush;
     std::list<std::weak_ptr<LWidget> > m_needsFlushWidgets;
+    std::list<std::shared_ptr<LRhiBackingStoreInfoList>> m_rhiTextures;
 };
 
 LK_NAMESPACE_END

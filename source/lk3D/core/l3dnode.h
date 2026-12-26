@@ -82,6 +82,11 @@ public:
         return m_components;
     }
 
+    // 启用状态：对应 Qt3D 的 QNode::setEnabled。禁用的实体及其子树不参与
+    // 后端收集与渲染，等价于从场景树隐藏。
+    void setEnabled(bool enabled);
+    bool isEnabled() const { return m_enabled; }
+
     template<class T>
     std::shared_ptr<T> component() const
     {
@@ -96,6 +101,7 @@ public:
 
 private:
     std::list<std::shared_ptr<L3DComponent> > m_components;
+    bool m_enabled{true};
 };
 
 LK_NAMESPACE_END

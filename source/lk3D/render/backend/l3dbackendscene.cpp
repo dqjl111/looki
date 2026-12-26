@@ -60,6 +60,23 @@ void L3DBackendScene::sync(
     m_frameContext.viewport = L3DViewportRect();
     m_frameContext.hasViewport = false;
     m_frameContext.layerFilter.clear();
+    m_frameContext.hasLight = false;
+    m_frameContext.lightPosition = LVector3D();
+    m_frameContext.lightColor = LVector3D(0.0f, 0.0f, 0.0f);
+    m_frameContext.lightIntensity = 0.0f;
+
+    // 取场景中第一个启用的点光源，世界坐标由实体世界矩阵的平移列给出。
+    for (const std::shared_ptr<L3DBackendEntityData> &data : m_order) {
+        if (data->light == nullptr) {
+            continue;
+        }
+        m_frameContext.hasLight = true;
+        m_frameContext.lightPosition = LVector3D(
+                data->worldMatrix(0, 3), data->worldMatrix(1, 3), data->worldMatrix(2, 3));
+        m_frameContext.lightColor = data->light->color;
+        m_frameContext.lightIntensity = data->light->intensity;
+        break;
+    }
 
     std::unordered_set<uint64_t> frameGraphSeen;
     collectFrameGraph(frameGraphRoot, 0, frameGraphSeen);
@@ -90,7 +107,7 @@ void L3DBackendScene::collectEntity(
         std::unordered_set<uint64_t> &seen,
         std::unordered_set<uint64_t> &seenTextures)
 {
-    if (entity == nullptr) {
+    if (entity == nullptr || !entity->isEnabled()) {
         return;
     }
     const uint64_t id = entity->id();
@@ -111,6 +128,7 @@ void L3DBackendScene::collectEntity(
     bool hasSkin = false;
     bool hasMaterial = false;
     bool hasCamera = false;
+    bool hasLight = false;
 
     for (const std::shared_ptr<L3DComponent> &component : entity->components()) {
         std::shared_ptr<L3DTransform> transform =
@@ -168,6 +186,11 @@ void L3DBackendScene::collectEntity(
                 data->material = makeInit<L3DBackendMaterialData>();
             }
             data->material->tint = material->tint();
+            data->material->shadingModel = uint8_t(material->shadingModel());
+            data->material->diffuse = material->diffuse();
+            data->material->ambient = material->ambient();
+            data->material->specular = material->specular();
+            data->material->shininess = material->shininess();
             data->material->depthTest = material->depthTest();
             data->material->depthWrite = material->depthWrite();
             data->material->blendMode = uint8_t(material->blendMode());
@@ -175,6 +198,17 @@ void L3DBackendScene::collectEntity(
             std::shared_ptr<L3DTexture> texture = material->texture();
             data->material->textureId = texture != nullptr ? texture->id() : 0;
             hasMaterial = true;
+            continue;
+        }
+        std::shared_ptr<L3DPointLight> light =
+                std::dynamic_pointer_cast<L3DPointLight>(component);
+        if (light != nullptr) {
+            if (data->light == nullptr) {
+                data->light = makeInit<L3DBackendLightData>();
+            }
+            data->light->color = light->color();
+            data->light->intensity = light->intensity();
+            hasLight = true;
             continue;
         }
         std::shared_ptr<L3DCamera> camera = std::dynamic_pointer_cast<L3DCamera>(component);
@@ -224,6 +258,9 @@ void L3DBackendScene::collectEntity(
     }
     if (!hasCamera) {
         data->camera.reset();
+    }
+    if (!hasLight) {
+        data->light.reset();
     }
 
     for (const std::shared_ptr<LTreeObj> &child : entity->children()) {

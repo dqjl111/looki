@@ -7,8 +7,7 @@ LK_NAMESPACE_BEGIN
 static bool isRasterSurface(std::shared_ptr<LWindow> window)
 {
     switch (window->surfaceType()) {
-    case LSurface::RasterSurface:
-    case LSurface::RasterGLSurface:{
+    case LSurface::RasterSurface:{
         return true;
     }
     default:{

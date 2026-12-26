@@ -1,17 +1,66 @@
-#include "LRhiD3D12.h"
-
-#ifdef max
-#  undef max
-#endif
-#ifdef min
-#  undef min
-#endif
-
+﻿#include "lrhid3d12.h"
+#include "lrhid3dhelper.h"
+#include "lkgui/lwindow.h"
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <cstring>
 
 LK_NAMESPACE_BEGIN
 
+static void lDumpD3d12InfoQueue(ID3D12Device *dev, const char *where = nullptr)
+{
+    if (dev == nullptr) {
+        return;
+    }
+    ID3D12InfoQueue *iq = nullptr;
+    if (SUCCEEDED(dev->QueryInterface(__uuidof(ID3D12InfoQueue),
+                                      reinterpret_cast<void **>(&iq))) && iq != nullptr) {
+        const UINT64 count = iq->GetNumStoredMessagesAllowedByRetrievalFilter();
+        const UINT64 start = count > 32 ? count - 32 : 0;
+        for (UINT64 i = start; i < count; ++i) {
+            SIZE_T len = 0;
+            if (SUCCEEDED(iq->GetMessage(i, nullptr, &len)) && len > 0) {
+                std::vector<char> buf(len);
+                auto *msg = reinterpret_cast<D3D12_MESSAGE *>(buf.data());
+                if (SUCCEEDED(iq->GetMessage(i, msg, &len))) {
+                    lWarn() << "rhi/d3d12 infoqueue"
+                            << (where != nullptr ? std::string(" [") + where + "]" : std::string())
+                            << " sev=" << int(msg->Severity)
+                            << " id=" << int(msg->ID) << ": "
+                            << std::string(msg->pDescription, msg->DescriptionByteLength);
+                }
+            }
+        }
+        iq->ClearStoredMessages();
+        iq->Release();
+    }
+}
+
+static uint32_t lD3d12BytesPerPixel(DXGI_FORMAT f)
+{
+    switch (f) {
+    case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_R8_SNORM: case DXGI_FORMAT_R8_UINT:
+    case DXGI_FORMAT_R8_SINT: case DXGI_FORMAT_A8_UNORM:
+        return 1;
+    case DXGI_FORMAT_R8G8_UNORM: case DXGI_FORMAT_R8G8_SNORM: case DXGI_FORMAT_R16_FLOAT:
+    case DXGI_FORMAT_R16_UNORM: case DXGI_FORMAT_R16_UINT:
+        return 2;
+    case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R16G16_UNORM:
+    case DXGI_FORMAT_R32_FLOAT: case DXGI_FORMAT_R32_UINT: case DXGI_FORMAT_R32_SINT:
+    case DXGI_FORMAT_D24_UNORM_S8_UINT: case DXGI_FORMAT_D32_FLOAT:
+        return 4;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_UNORM:
+    case DXGI_FORMAT_R32G32_FLOAT: case DXGI_FORMAT_R32G32_UINT:
+        return 8;
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: case DXGI_FORMAT_R32G32B32A32_UINT:
+        return 16;
+    default:
+        return 4;
+    }
+}
 
 LD3D12Buffer::LD3D12Buffer(std::shared_ptr<LRhiImplementation> rhi, Type type, UsageFlags usage, uint32_t size)
  : LRhiBuffer(rhi, type, usage, size)
@@ -58,9 +107,14 @@ bool LD3D12Buffer::create()
     }
     destroy();
 
+    // CBV 要求 SizeInBytes 与 BufferLocation 均按 256 字节对齐；
+    // 缓冲实际分配大小向上取整，同时保留 m_size 作为逻辑写入长度。
+    const uint32_t allocSize = (m_size + D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1)
+            & ~(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1);
+
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    desc.Width = m_size;
+    desc.Width = allocSize;
     desc.Height = 1;
     desc.DepthOrArraySize = 1;
     desc.MipLevels = 1;
@@ -147,7 +201,7 @@ LD3D12ShaderResourceBindings::LD3D12ShaderResourceBindings(std::shared_ptr<LRhiI
 {
 }
 
-LRhiD3D12::LRhiD3D12(std::shared_ptr<LRhiD3D12InitParams> params, std::shared_ptr<LRhiD3D12NativeHandles> importDevice)
+LRhiD3D12::LRhiD3D12(const LRhiInitParams& _params, std::shared_ptr<LRhiD3D12NativeHandles> importDevice)
 {
     activeReadbacks.reserve(4);
 }
@@ -155,13 +209,13 @@ LRhiD3D12::LRhiD3D12(std::shared_ptr<LRhiD3D12InitParams> params, std::shared_pt
 bool LRhiD3D12::create(LFlags<LRhiFlag> flags)
 {
     rhiFlags = flags;
-    debugLayer = bool(flags & LRhiFlag::EnableDebugMarkers);
-
     if (dev != nullptr) {
         return true;
     }
 
-    if (debugLayer) {
+    bool enableDebugLayer = (rhiFlags & LRhiFlag::EnableDebugMarkers)
+                            || std::getenv("LK_D3D12_DEBUG") != nullptr;
+    if (enableDebugLayer) {
         ID3D12Debug *dbg = nullptr;
         if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dbg)))) {
             dbg->EnableDebugLayer();
@@ -169,7 +223,7 @@ bool LRhiD3D12::create(LFlags<LRhiFlag> flags)
         }
     }
 
-    UINT factoryFlags = debugLayer ? UINT(DXGI_CREATE_FACTORY_DEBUG) : 0U;
+    UINT factoryFlags = enableDebugLayer ? UINT(DXGI_CREATE_FACTORY_DEBUG) : 0U;
     if (FAILED(CreateDXGIFactory2(factoryFlags, __uuidof(IDXGIFactory2),
                                   reinterpret_cast<void **>(&dxgiFactory)))) {
         factoryFlags = 0;
@@ -324,6 +378,17 @@ void LRhiD3D12::destroy()
     swapchains.clear();
     currentSwapChain.reset();
 
+    offscreenCb.reset();
+    offscreenActive = false;
+    if (offscreenCmdList != nullptr) {
+        offscreenCmdList->Release();
+        offscreenCmdList = nullptr;
+    }
+    if (offscreenAllocator != nullptr) {
+        offscreenAllocator->Release();
+        offscreenAllocator = nullptr;
+    }
+
     releaseQueue.releaseAll();
     resourcePool.destroy();
     pipelinePool.destroy();
@@ -388,7 +453,7 @@ std::shared_ptr<LRhiShadingRateMap> LRhiD3D12::createShadingRateMap()
 
 std::shared_ptr<LRhiTextureRenderTarget> LRhiD3D12::createTextureRenderTarget(const LRhiTextureRenderTargetDescription &desc, LRhiTextureRenderTarget::Flags flags)
 {
-    return nullptr;
+    return makeInit<LD3D12TextureRenderTarget>(getPtrT<LRhiImplementation>(), desc, flags);
 }
 
 std::shared_ptr<LRhiSampler> LRhiD3D12::createSampler(LRhiSampler::Filter magFilter, LRhiSampler::Filter minFilter, LRhiSampler::Filter mipmapMode, LRhiSampler::AddressMode u, LRhiSampler::AddressMode v, LRhiSampler::AddressMode w)
@@ -431,6 +496,14 @@ LRhi::FrameOpResult LRhiD3D12::beginFrame(std::shared_ptr<LRhiSwapChain> swapCha
     std::shared_ptr<LD3D12SwapChain> sc = std::dynamic_pointer_cast<LD3D12SwapChain>(swapChain);
     if (sc == nullptr || !sc->createOrResize()) {
         return LRhi::FrameOpError;
+    }
+    // DXGI 工厂在显示器热插拔 / 驱动重置 / 睡眠唤醒后会失效；
+    // 这里只做一次诊断告警，真正的恢复需要重建设备与交换链。
+    if (dxgiFactory == nullptr || !dxgiFactory->IsCurrent()) {
+        static std::atomic_bool warned{false};
+        if (!warned.exchange(true, std::memory_order_relaxed)) {
+            lWarn() << "rhi/d3d12: DXGI factory is stale; device/swapchain recreation required";
+        }
     }
 
     currentSwapChain = sc;
@@ -498,12 +571,82 @@ LRhi::FrameOpResult LRhiD3D12::endFrame(std::shared_ptr<LRhiSwapChain> swapChain
 
 LRhi::FrameOpResult LRhiD3D12::beginOffscreenFrame(std::shared_ptr<LRhiCommandBuffer> *cb, LRhi::BeginFrameFlags flags)
 {
-    return LRhi::FrameOpResult();
+    (void)flags;
+    if (cb == nullptr || dev == nullptr || cmdQueue == nullptr) {
+        return LRhi::FrameOpError;
+    }
+    const bool newlyCreated = (offscreenAllocator == nullptr || offscreenCmdList == nullptr);
+    if (offscreenAllocator == nullptr) {
+        if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                               __uuidof(ID3D12CommandAllocator),
+                                               reinterpret_cast<void **>(&offscreenAllocator)))) {
+            lWarn() << "rhi/d3d12: offscreen CreateCommandAllocator failed";
+            return LRhi::FrameOpError;
+        }
+    }
+    if (offscreenCmdList == nullptr) {
+        if (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                          offscreenAllocator, nullptr,
+                                          __uuidof(D3D12GraphicsCommandList),
+                                          reinterpret_cast<void **>(&offscreenCmdList)))) {
+            lWarn() << "rhi/d3d12: offscreen CreateCommandList failed";
+            return LRhi::FrameOpError;
+        }
+    }
+    if (offscreenCb == nullptr) {
+        offscreenCb = makeInit<LD3D12CommandBuffer>(getPtrT<LRhiImplementation>());
+        if (offscreenCb == nullptr) {
+            return LRhi::FrameOpError;
+        }
+    }
+    // 新创建的 command list 已处于可录制状态；此时 Reset allocator 会因
+    // list 未关闭而失败，只有后续帧才需要重置
+    if (!newlyCreated &&
+        (FAILED(offscreenAllocator->Reset()) ||
+         FAILED(offscreenCmdList->Reset(offscreenAllocator, nullptr)))) {
+        lWarn() << "rhi/d3d12: offscreen allocator/list reset failed";
+        return LRhi::FrameOpError;
+    }
+    offscreenCb->cmdList = offscreenCmdList;
+    offscreenCb->resetState();
+    offscreenCb->nativeHandlesStruct.commandList = offscreenCmdList;
+    // 离屏帧与 swapchain 帧共用 per-frame 描述符堆切片（按 currentFrameSlot 轮转）。
+    // 等待队列清空后重置全部切片，避免只重置 slot 0 导致其余 slot 描述符耗尽。
+    if (finish() != LRhi::FrameOpSuccess) {
+        return LRhi::FrameOpError;
+    }
+    for (int i = 0; i < LD3D12_FRAMES_IN_FLIGHT; ++i) {
+        shaderVisibleCbvSrvUavHeap.resetFrame(i);
+        samplerMgr.shaderVisibleSamplerHeap.resetFrame(i);
+    }
+    offscreenActive = true;
+    *cb = offscreenCb;
+    return LRhi::FrameOpSuccess;
 }
 
 LRhi::FrameOpResult LRhiD3D12::endOffscreenFrame(LRhi::EndFrameFlags flags)
 {
-    return LRhi::FrameOpResult();
+    (void)flags;
+    if (!offscreenActive || offscreenCmdList == nullptr) {
+        return LRhi::FrameOpError;
+    }
+    if (FAILED(offscreenCmdList->Close())) {
+        lWarn() << "rhi/d3d12: offscreen command list close failed";
+        return LRhi::FrameOpError;
+    }
+    ID3D12CommandList *lists[] = { offscreenCmdList };
+    cmdQueue->ExecuteCommandLists(1, lists);
+    // 离屏结果通常会在紧接着的 readback 中使用，等待 GPU 完成
+    if (finish() != LRhi::FrameOpSuccess) {
+        lWarn() << "rhi/d3d12: offscreen frame finish failed, device removed reason ="
+                << int(dev->GetDeviceRemovedReason());
+        return LRhi::FrameOpError;
+    }
+    if (offscreenCb != nullptr) {
+        offscreenCb->cmdList = nullptr;
+    }
+    offscreenActive = false;
+    return LRhi::FrameOpSuccess;
 }
 
 LRhi::FrameOpResult LRhiD3D12::finish()
@@ -522,7 +665,40 @@ LRhi::FrameOpResult LRhiD3D12::finish()
         }
         WaitForSingleObject(fullFenceEvent, INFINITE);
     }
+    // GPU 已完成此前提交的命令，可以安全映射读回缓冲并回调结果
+    completeReadbacks();
     return LRhi::FrameOpSuccess;
+}
+
+void LRhiD3D12::completeReadbacks()
+{
+    if (activeReadbacks.empty()) {
+        return;
+    }
+    for (LD3D12Readback &rb : activeReadbacks) {
+        if (rb.staging.resource != nullptr && rb.result != nullptr) {
+            void *mapped = nullptr;
+            if (SUCCEEDED(rb.staging.resource->Map(0, nullptr, &mapped)) && mapped != nullptr) {
+                const uint32_t rowBytes = rb.bytesPerLine;
+                rb.result->m_format = rb.format;
+                rb.result->m_pixelSize = rb.pixelSize;
+                rb.result->m_data.resize(size_t(rowBytes) * size_t(rb.pixelSize.height()));
+                for (int row = 0; row < rb.pixelSize.height(); ++row) {
+                    std::memcpy(rb.result->m_data.data() + size_t(row) * rowBytes,
+                                static_cast<const uint8_t *>(mapped) + size_t(row) * rb.stagingRowPitch,
+                                rowBytes);
+                }
+                rb.staging.resource->Unmap(0, nullptr);
+            } else {
+                lWarn() << "rhi/d3d12: readback buffer map failed";
+            }
+            if (rb.result->m_completed) {
+                rb.result->m_completed();
+            }
+        }
+        rb.staging.destroy();
+    }
+    activeReadbacks.clear();
 }
 
 void LRhiD3D12::resourceUpdate(std::shared_ptr<LRhiCommandBuffer> cb, std::shared_ptr<LRhiResourceUpdateBatch> resourceUpdates)
@@ -535,8 +711,167 @@ void LRhiD3D12::resourceUpdate(std::shared_ptr<LRhiCommandBuffer> cb, std::share
         return;
     }
 
+    for (const std::shared_ptr<LRhiResourceUpdateBatch::BufferOp> &op : resourceUpdates->bufferOps) {
+        if (op == nullptr || op->buf == nullptr || op->data.empty()) {
+            continue;
+        }
+        if (op->type != LRhiResourceUpdateBatch::BufferOp::StaticUpload &&
+            op->type != LRhiResourceUpdateBatch::BufferOp::DynamicUpdate) {
+            continue;
+        }
+        std::shared_ptr<LD3D12Buffer> buf = std::dynamic_pointer_cast<LD3D12Buffer>(op->buf);
+        if (buf == nullptr || buf->handles[0].isNull()) {
+            continue;
+        }
+        LD3D12Resource *r = resourcePool.lookupRef(buf->handles[0]);
+        if (r == nullptr || r->resource == nullptr) {
+            continue;
+        }
+        const uint32_t offset = (std::min)(op->offset, buf->m_size);
+        const uint32_t count = (std::min)(uint32_t(op->data.size()), buf->m_size - offset);
+        if (count == 0) {
+            continue;
+        }
+        if (r->cpuMapPtr != nullptr) {
+            // 非 storage buffer 位于 UPLOAD 堆且持久映射，直接写入
+            std::memcpy(static_cast<uint8_t *>(r->cpuMapPtr) + offset, op->data.data(), count);
+        } else {
+            // DEFAULT 堆资源（如 storage buffer）通过临时上传堆拷贝
+            D3D12_RESOURCE_DESC uploadDesc{};
+            uploadDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            uploadDesc.Width = count;
+            uploadDesc.Height = 1;
+            uploadDesc.DepthOrArraySize = 1;
+            uploadDesc.MipLevels = 1;
+            uploadDesc.Format = DXGI_FORMAT_UNKNOWN;
+            uploadDesc.SampleDesc.Count = 1;
+            uploadDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            D3D12MA::Allocation *alloc = nullptr;
+            ID3D12Resource *upload = nullptr;
+            if (FAILED(vma.createResource(D3D12_HEAP_TYPE_UPLOAD, &uploadDesc,
+                                          D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
+                                          &alloc, __uuidof(ID3D12Resource),
+                                          reinterpret_cast<void **>(&upload)))) {
+                lWarn() << "rhi/d3d12: buffer upload allocation failed";
+                continue;
+            }
+            void *mapped = nullptr;
+            if (SUCCEEDED(upload->Map(0, nullptr, &mapped))) {
+                std::memcpy(mapped, op->data.data(), count);
+                upload->Unmap(0, nullptr);
+                barrierGen.addTransitionBarrier(buf->handles[0], D3D12_RESOURCE_STATE_COPY_DEST);
+                barrierGen.enqueueBufferedTransitionBarriers(cbD);
+                cbD->cmdList->CopyBufferRegion(r->resource, offset, upload, 0, count);
+                barrierGen.addTransitionBarrier(buf->handles[0], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                barrierGen.enqueueBufferedTransitionBarriers(cbD);
+            }
+            upload->Release();
+            alloc->Release();
+        }
+    }
+
     for (const std::shared_ptr<LRhiResourceUpdateBatch::TextureOp> &op : resourceUpdates->textureOps) {
-        if (op == nullptr || op->type != LRhiResourceUpdateBatch::TextureOp::Upload ||
+        if (op == nullptr) {
+            continue;
+        }
+        if (op->type == LRhiResourceUpdateBatch::TextureOp::Read) {
+            auto src = std::dynamic_pointer_cast<LD3D12Texture>(op->rb.m_texture);
+            if (src == nullptr || src->handle.isNull() || op->result == nullptr) {
+                continue;
+            }
+            if (src->m_format != LRhiTexture::RGBA8 && src->m_format != LRhiTexture::BGRA8) {
+                lWarn() << "rhi/d3d12: readback only supports RGBA8/BGRA8";
+                continue;
+            }
+            LD3D12Resource *srcResource = resourcePool.lookupRef(src->handle);
+            if (srcResource == nullptr || srcResource->resource == nullptr) {
+                continue;
+            }
+            const D3D12_RESOURCE_DESC resDesc = srcResource->resource->GetDesc();
+            const uint32_t mip = uint32_t((std::max)(0, op->rb.m_level));
+            const uint32_t layer = uint32_t((std::max)(0, op->rb.m_layer));
+            const UINT subres = mip + layer * src->mipLevelCount;
+            const int mipW = int((std::max)(1u, UINT(resDesc.Width >> mip)));
+            const int mipH = int((std::max)(1u, resDesc.Height >> mip));
+            int rx = 0, ry = 0, rw = mipW, rh = mipH;
+            if (!op->rb.m_rect.isEmpty()) {
+                rx = (std::max)(0, op->rb.m_rect.m_x);
+                ry = (std::max)(0, op->rb.m_rect.m_y);
+                rw = op->rb.m_rect.m_width;
+                rh = op->rb.m_rect.m_height;
+                rw = (std::min)(rw, mipW - rx);
+                rh = (std::min)(rh, mipH - ry);
+            }
+            if (rw <= 0 || rh <= 0) {
+                continue;
+            }
+
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+            UINT rows = 0;
+            UINT64 rowBytesFull = 0;
+            UINT64 totalBytes = 0;
+            dev->GetCopyableFootprints(&resDesc, subres, 1, 0,
+                                       &footprint, &rows, &rowBytesFull, &totalBytes);
+            if (totalBytes == 0 || footprint.Footprint.RowPitch == 0) {
+                continue;
+            }
+
+            D3D12_RESOURCE_DESC bufDesc{};
+            bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            bufDesc.Width = totalBytes;
+            bufDesc.Height = 1;
+            bufDesc.DepthOrArraySize = 1;
+            bufDesc.MipLevels = 1;
+            bufDesc.Format = DXGI_FORMAT_UNKNOWN;
+            bufDesc.SampleDesc.Count = 1;
+            bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+            D3D12MA::Allocation *alloc = nullptr;
+            ID3D12Resource *staging = nullptr;
+            if (FAILED(vma.createResource(D3D12_HEAP_TYPE_READBACK, &bufDesc,
+                                          D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                          &alloc, __uuidof(ID3D12Resource),
+                                          reinterpret_cast<void **>(&staging)))) {
+                lWarn() << "rhi/d3d12: readback buffer allocation failed";
+                continue;
+            }
+
+            barrierGen.addTransitionBarrier(src->handle, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            barrierGen.enqueueBufferedTransitionBarriers(cbD);
+
+            D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+            srcLoc.pResource = srcResource->resource;
+            srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            srcLoc.SubresourceIndex = subres;
+            D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+            dstLoc.pResource = staging;
+            dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            dstLoc.PlacedFootprint = footprint;
+            dstLoc.PlacedFootprint.Offset = 0;
+            dstLoc.PlacedFootprint.Footprint.Width = UINT(rw);
+            dstLoc.PlacedFootprint.Footprint.Height = UINT(rh);
+            const D3D12_BOX srcBox = { UINT(rx), UINT(ry), 0, UINT(rx + rw), UINT(ry + rh), 1 };
+            cbD->cmdList->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, &srcBox);
+
+            barrierGen.addTransitionBarrier(src->handle, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            barrierGen.enqueueBufferedTransitionBarriers(cbD);
+
+            LD3D12Readback rb;
+            rb.frameSlot = currentSwapChain != nullptr ? currentSwapChain->currentFrameSlot : 0;
+            rb.result = op->result;
+            rb.byteSize = uint32_t(totalBytes);
+            rb.bytesPerLine = uint32_t(rw) * 4;
+            rb.pixelSize = LSize<int>(rw, rh);
+            rb.format = src->m_format;
+            rb.stagingRowPitch = footprint.Footprint.RowPitch;
+            rb.staging.resource = staging;
+            rb.staging.allocation = alloc;
+            rb.staging.capacity = uint32_t(totalBytes);
+            rb.staging.mem.buffer = staging;
+            activeReadbacks.push_back(std::move(rb));
+            continue;
+        }
+        if (op->type != LRhiResourceUpdateBatch::TextureOp::Upload ||
             op->dst == nullptr || op->subresDesc.empty()) {
             continue;
         }
@@ -545,29 +880,78 @@ void LRhiD3D12::resourceUpdate(std::shared_ptr<LRhiCommandBuffer> cb, std::share
             continue;
         }
         LD3D12Resource *dstResource = resourcePool.lookupRef(tex->handle);
-        if (dstResource == nullptr) {
+        if (dstResource == nullptr || dstResource->resource == nullptr) {
             continue;
         }
-        D3D12_RESOURCE_DESC resDesc = dstResource->resource->GetDesc();
+        const D3D12_RESOURCE_DESC resDesc = dstResource->resource->GetDesc();
+        const uint32_t bpp = lD3d12BytesPerPixel(resDesc.Format);
+
+        // 上传前目标纹理必须处于 COPY_DEST 状态（首次创建即为此状态，重复上传时需显式转换）
+        barrierGen.addTransitionBarrier(tex->handle, D3D12_RESOURCE_STATE_COPY_DEST);
+        barrierGen.enqueueBufferedTransitionBarriers(cbD);
 
         for (size_t layer = 0; layer < op->subresDesc.size(); ++layer) {
             for (int level = 0; level < LRhi::MAX_MIP_LEVELS; ++level) {
                 for (const LRhiTextureSubresourceUploadDescription &src : op->subresDesc[layer][level]) {
-                    if (src.m_data.empty()) {
+                    // 像素来源：优先 m_data；未提供时使用 m_image（合成器走 LImage 路径）
+                    const uint8_t *srcData = nullptr;
+                    size_t srcBytes = 0;
+                    uint32_t srcStride = 0;
+                    if (!src.m_data.empty()) {
+                        srcData = src.m_data.data();
+                        srcBytes = src.m_data.size();
+                        srcStride = src.m_dataStride;
+                    } else if (src.m_image != nullptr) {
+                        const std::shared_ptr<LImage> &img = src.m_image;
+                        if (img->bits() == nullptr || img->width() <= 0 || img->height() <= 0
+                                || img->bytesPerLine() <= 0) {
+                            continue;
+                        }
+                        srcData = img->bits();
+                        srcBytes = img->sizeInBytes();
+                        srcStride = img->bytesPerLine();
+                    } else {
                         continue;
                     }
-                    const UINT subres = UINT(level) + UINT(layer) * tex->mipLevelCount;
-                    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-                    UINT rows = 0;
-                    UINT64 rowBytes = 0;
-                    UINT64 totalBytes = 0;
-                    dev->GetCopyableFootprints(&resDesc, subres, 1, 0,
-                                               &footprint, &rows, &rowBytes, &totalBytes);
-                    if (footprint.Footprint.RowPitch == 0 || rows == 0) {
+                    if (srcData == nullptr || srcBytes == 0) {
                         continue;
                     }
 
-                    const UINT64 uploadBytes = UINT64(footprint.Footprint.RowPitch) * rows;
+                    const UINT subres = UINT(level) + UINT(layer) * tex->mipLevelCount;
+                    const UINT dstMipW = (std::max)(1u, UINT(resDesc.Width >> level));
+                    const UINT dstMipH = (std::max)(1u, UINT(resDesc.Height >> level));
+                    const int destX = std::max<int>(0, src.m_destinationTopLeft.m_x);
+                    const int destY = std::max<int>(0, src.m_destinationTopLeft.m_y);
+                    if (UINT(destX) >= dstMipW || UINT(destY) >= dstMipH) {
+                        continue;
+                    }
+                    UINT copyW = src.m_sourceSize.m_x > 0
+                            ? UINT(src.m_sourceSize.m_x) : (dstMipW - UINT(destX));
+                    UINT copyH = src.m_sourceSize.m_y > 0
+                            ? UINT(src.m_sourceSize.m_y) : (dstMipH - UINT(destY));
+                    copyW = (std::min)(copyW, dstMipW - UINT(destX));
+                    copyH = (std::min)(copyH, dstMipH - UINT(destY));
+                    if (copyW == 0 || copyH == 0) {
+                        continue;
+                    }
+                    const UINT rowBytes = copyW * bpp;
+                    if (srcStride == 0) {
+                        // 无显式 stride 时按源区域宽度紧凑排布
+                        srcStride = rowBytes;
+                    }
+
+                    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+                    UINT rows = 0;
+                    UINT64 rowBytesFull = 0;
+                    UINT64 totalBytes = 0;
+                    dev->GetCopyableFootprints(&resDesc, subres, 1, 0,
+                                               &footprint, &rows, &rowBytesFull, &totalBytes);
+                    const UINT uploadRowPitch = footprint.Footprint.RowPitch;
+                    if (uploadRowPitch == 0) {
+                        continue;
+                    }
+
+                    const UINT64 uploadBytes = UINT64(uploadRowPitch) * copyH;
                     D3D12_RESOURCE_DESC uploadDesc{};
                     uploadDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
                     uploadDesc.Width = uploadBytes;
@@ -594,35 +978,39 @@ void LRhiD3D12::resourceUpdate(std::shared_ptr<LRhiCommandBuffer> cb, std::share
                         alloc->Release();
                         continue;
                     }
-                    const uint32_t srcStride = src.m_dataStride != 0 ? src.m_dataStride : UINT(rowBytes);
-                    const UINT bytesPerRow = UINT((std::min)(UINT64(rowBytes), UINT64(srcStride)));
-                    for (UINT row = 0; row < rows; ++row) {
-                        const size_t srcOffset = size_t(src.m_sourceTopLeft.m_y + int(row)) * srcStride
-                                + size_t(std::max(0, src.m_sourceTopLeft.m_x)) * bytesPerRow;
-                        if (srcOffset >= src.m_data.size()) {
+                    const int64_t srcBaseX = int64_t(src.m_sourceTopLeft.m_x) * int64_t(bpp);
+                    const int64_t srcBaseY = int64_t(src.m_sourceTopLeft.m_y);
+                    for (UINT row = 0; row < copyH; ++row) {
+                        const int64_t srcOffset = (srcBaseY + int64_t(row)) * int64_t(srcStride)
+                                + srcBaseX;
+                        if (srcOffset < 0 || size_t(srcOffset) >= srcBytes) {
                             break;
                         }
-                        uint8_t *dst = mapped + UINT64(row) * footprint.Footprint.RowPitch;
-                        std::memcpy(dst, src.m_data.data() + srcOffset,
-                                    (std::min)(size_t(bytesPerRow), src.m_data.size() - srcOffset));
+                        const size_t avail = srcBytes - size_t(srcOffset);
+                        uint8_t *dst = mapped + UINT64(row) * uploadRowPitch;
+                        std::memcpy(dst, srcData + srcOffset, (std::min)(size_t(rowBytes), avail));
                     }
                     upload->Unmap(0, nullptr);
+
+                    D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed = footprint;
+                    placed.Offset = 0;
+                    placed.Footprint.Width = copyW;
+                    placed.Footprint.Height = copyH;
 
                     D3D12_TEXTURE_COPY_LOCATION srcLoc{};
                     srcLoc.pResource = upload;
                     srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-                    srcLoc.PlacedFootprint = footprint;
+                    srcLoc.PlacedFootprint = placed;
                     D3D12_TEXTURE_COPY_LOCATION dstLoc{};
                     dstLoc.pResource = dstResource->resource;
                     dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
                     dstLoc.SubresourceIndex = subres;
+                    const D3D12_BOX srcBox = { 0, 0, 0, copyW, copyH, 1 };
                     cbD->cmdList->CopyTextureRegion(
-                                &dstLoc,
-                                UINT(std::max(0, src.m_destinationTopLeft.m_x)),
-                                UINT(std::max(0, src.m_destinationTopLeft.m_y)), 0,
-                                &srcLoc, nullptr);
-                    upload->Release();
-                    alloc->Release();
+                                &dstLoc, UINT(destX), UINT(destY), 0,
+                                &srcLoc, &srcBox);
+                    // 上传缓冲必须保持存活到 GPU 执行完本次拷贝
+                    releaseQueue.deferredReleaseResourceAndAllocation(upload, alloc);
                 }
             }
         }
@@ -634,31 +1022,61 @@ void LRhiD3D12::resourceUpdate(std::shared_ptr<LRhiCommandBuffer> cb, std::share
 
 void LRhiD3D12::beginPass(std::shared_ptr<LRhiCommandBuffer> cb, std::shared_ptr<LRhiRenderTarget> rt, const LColor &colorClearValue, const LRhiDepthStencilClearValue &depthStencilClearValue, std::shared_ptr<LRhiResourceUpdateBatch> resourceUpdates, LRhiCommandBuffer::BeginPassFlags flags)
 {
-    (void)resourceUpdates;
     (void)flags;
     LD3D12CommandBuffer *cbD = dynamic_cast<LD3D12CommandBuffer *>(cb.get());
+    if (cbD == nullptr || cbD->cmdList == nullptr || rt == nullptr) {
+        return;
+    }
+
+    resourceUpdate(cb, resourceUpdates);
+
     std::shared_ptr<LD3D12SwapChainRenderTarget> rtSc =
             std::dynamic_pointer_cast<LD3D12SwapChainRenderTarget>(rt);
-    if (cbD == nullptr || cbD->cmdList == nullptr || rtSc == nullptr) {
+    std::shared_ptr<LD3D12TextureRenderTarget> rtTex =
+            std::dynamic_pointer_cast<LD3D12TextureRenderTarget>(rt);
+
+    D3D12_CPU_DESCRIPTOR_HANDLE *dsvPtr = nullptr;
+    D3D12_CPU_DESCRIPTOR_HANDLE rtvs[LD3D12RenderTargetData::MAX_COLOR_ATTACHMENTS] = {};
+    UINT rtvCount = 0;
+    LSize<int> size(1, 1);
+
+    if (rtSc != nullptr) {
+        std::shared_ptr<LD3D12SwapChain> sc =
+                std::dynamic_pointer_cast<LD3D12SwapChain>(rtSc->swapChain());
+        if (sc == nullptr) {
+            return;
+        }
+        rtSc->d.pixelSize = sc->pixelSize;
+        rtSc->d.sampleCount = 1;
+        rtSc->d.colorAttCount = 1;
+        rtSc->d.dsAttCount = sc->ds != nullptr ? 1 : 0;
+        rtSc->d.rtv[0] = sc->rtvs[sc->currentBackBufferIndex].cpuHandle;
+        rtSc->d.dsv = sc->ds != nullptr ? sc->ds->dsv.cpuHandle : D3D12_CPU_DESCRIPTOR_HANDLE{};
+        rtSc->m_renderPassDesc = sc->m_renderPassDesc;
+        rtvs[0] = rtSc->d.rtv[0];
+        rtvCount = 1;
+        dsvPtr = rtSc->d.dsAttCount > 0 ? &rtSc->d.dsv : nullptr;
+        size = sc->pixelSize;
+    } else if (rtTex != nullptr) {
+        rtvCount = UINT((std::min)(rtTex->d.colorAttCount,
+                                   int(LD3D12RenderTargetData::MAX_COLOR_ATTACHMENTS)));
+        for (UINT i = 0; i < rtvCount; ++i) {
+            rtvs[i] = rtTex->d.rtv[i];
+            if (!rtTex->colorHandles[i].isNull()) {
+                barrierGen.addTransitionBarrier(rtTex->colorHandles[i],
+                                                D3D12_RESOURCE_STATE_RENDER_TARGET);
+            }
+        }
+        dsvPtr = rtTex->d.dsAttCount > 0 ? &rtTex->d.dsv : nullptr;
+        if (dsvPtr != nullptr && !rtTex->depthHandle.isNull()) {
+            barrierGen.addTransitionBarrier(rtTex->depthHandle,
+                                            D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        }
+        barrierGen.enqueueBufferedTransitionBarriers(cbD);
+        size = rtTex->d.pixelSize;
+    } else {
         return;
     }
-
-    std::shared_ptr<LD3D12SwapChain> sc =
-            std::dynamic_pointer_cast<LD3D12SwapChain>(rtSc->swapChain());
-    if (sc == nullptr) {
-        return;
-    }
-
-    rtSc->d.pixelSize = sc->pixelSize;
-    rtSc->d.sampleCount = 1;
-    rtSc->d.colorAttCount = 1;
-    rtSc->d.dsAttCount = sc->ds != nullptr ? 1 : 0;
-    rtSc->d.rtv[0] = sc->rtvs[sc->currentBackBufferIndex].cpuHandle;
-    rtSc->d.dsv = sc->ds != nullptr ? sc->ds->dsv.cpuHandle : D3D12_CPU_DESCRIPTOR_HANDLE{};
-    rtSc->m_renderPassDesc = sc->m_renderPassDesc;
-
-    D3D12_CPU_DESCRIPTOR_HANDLE *dsvPtr = rtSc->d.dsAttCount > 0 ? &rtSc->d.dsv : nullptr;
-    cbD->cmdList->OMSetRenderTargets(1, &rtSc->d.rtv[0], FALSE, dsvPtr);
 
     const float clearColor[4] = {
         colorClearValue.m_red / 255.0f,
@@ -666,7 +1084,10 @@ void LRhiD3D12::beginPass(std::shared_ptr<LRhiCommandBuffer> cb, std::shared_ptr
         colorClearValue.m_blue / 255.0f,
         colorClearValue.m_alpha / 255.0f
     };
-    cbD->cmdList->ClearRenderTargetView(rtSc->d.rtv[0], clearColor, 0, nullptr);
+    cbD->cmdList->OMSetRenderTargets(rtvCount, rtvs, FALSE, dsvPtr);
+    for (UINT i = 0; i < rtvCount; ++i) {
+        cbD->cmdList->ClearRenderTargetView(rtvs[i], clearColor, 0, nullptr);
+    }
     if (dsvPtr != nullptr) {
         cbD->cmdList->ClearDepthStencilView(
                     *dsvPtr, D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL,
@@ -674,7 +1095,6 @@ void LRhiD3D12::beginPass(std::shared_ptr<LRhiCommandBuffer> cb, std::shared_ptr
                     UINT8(depthStencilClearValue.m_stencilClearValue), 0, nullptr);
     }
 
-    const LSize<int> size = sc->pixelSize;
     D3D12_VIEWPORT viewport{};
     viewport.TopLeftX = 0.0f;
     viewport.TopLeftY = 0.0f;
@@ -696,8 +1116,24 @@ void LRhiD3D12::endPass(std::shared_ptr<LRhiCommandBuffer> cb, std::shared_ptr<L
 {
     (void)resourceUpdates;
     LD3D12CommandBuffer *cbD = dynamic_cast<LD3D12CommandBuffer *>(cb.get());
-    if (cbD == nullptr) {
+    if (cbD == nullptr || cbD->cmdList == nullptr) {
         return;
+    }
+    // 纹理渲染目标结束后转回可采样状态，供后续合成器作为 SRV 使用
+    if (cbD->currentTarget != nullptr) {
+        if (auto *rtTex = dynamic_cast<LD3D12TextureRenderTarget *>(cbD->currentTarget)) {
+            for (int i = 0; i < rtTex->d.colorAttCount; ++i) {
+                if (!rtTex->colorHandles[i].isNull()) {
+                    barrierGen.addTransitionBarrier(rtTex->colorHandles[i],
+                                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                }
+            }
+            if (!rtTex->depthHandle.isNull()) {
+                barrierGen.addTransitionBarrier(rtTex->depthHandle,
+                                                D3D12_RESOURCE_STATE_DEPTH_READ);
+            }
+            barrierGen.enqueueBufferedTransitionBarriers(cbD);
+        }
     }
     cbD->resetPerPassState();
     cbD->recordingPass = LD3D12CommandBuffer::NoPass;
@@ -729,6 +1165,10 @@ void LRhiD3D12::setShaderResources(std::shared_ptr<LRhiCommandBuffer> cb, std::s
     (void)dynamicOffsetCount;
     (void)dynamicOffsets;
     LD3D12CommandBuffer *cbD = dynamic_cast<LD3D12CommandBuffer *>(cb.get());
+    // QRhi 兼容：srb 为空时使用当前图形管线自带的 SRB
+    if (srb == nullptr && cbD != nullptr && cbD->currentGraphicsPipeline != nullptr) {
+        srb = cbD->currentGraphicsPipeline->m_shaderResourceBindings;
+    }
     std::shared_ptr<LD3D12ShaderResourceBindings> srbD =
             std::dynamic_pointer_cast<LD3D12ShaderResourceBindings>(srb);
     if (cbD == nullptr || cbD->cmdList == nullptr || srbD == nullptr || srbD->rootSigHandle.isNull()) {
@@ -750,11 +1190,17 @@ void LRhiD3D12::setShaderResources(std::shared_ptr<LRhiCommandBuffer> cb, std::s
     if (heapCount > 0) {
         cbD->cmdList->SetDescriptorHeaps(heapCount, heaps);
     }
-    if (srbD->srvCount > 0 && srbD->srvTable[slot].gpuHandle.ptr != 0) {
-        cbD->cmdList->SetGraphicsRootDescriptorTable(0, srbD->srvTable[slot].gpuHandle);
+    if (srbD->srvTableRootParam >= 0 && srbD->srvCount > 0 && srbD->srvTable[slot].gpuHandle.ptr != 0) {
+        cbD->cmdList->SetGraphicsRootDescriptorTable(UINT(srbD->srvTableRootParam),
+                                                     srbD->srvTable[slot].gpuHandle);
     }
-    if (srbD->samplerCount > 0 && srbD->samplerTable[slot].gpuHandle.ptr != 0) {
-        cbD->cmdList->SetGraphicsRootDescriptorTable(1, srbD->samplerTable[slot].gpuHandle);
+    if (srbD->samplerTableRootParam >= 0 && srbD->samplerCount > 0 && srbD->samplerTable[slot].gpuHandle.ptr != 0) {
+        cbD->cmdList->SetGraphicsRootDescriptorTable(UINT(srbD->samplerTableRootParam),
+                                                     srbD->samplerTable[slot].gpuHandle);
+    }
+    if (srbD->cbvTableRootParam >= 0 && srbD->cbvCount > 0 && srbD->cbvTable[slot].gpuHandle.ptr != 0) {
+        cbD->cmdList->SetGraphicsRootDescriptorTable(UINT(srbD->cbvTableRootParam),
+                                                     srbD->cbvTable[slot].gpuHandle);
     }
 }
 
@@ -785,7 +1231,7 @@ void LRhiD3D12::setVertexInput(std::shared_ptr<LRhiCommandBuffer> cb, int startB
         }
         D3D12_VERTEX_BUFFER_VIEW view{};
         view.BufferLocation = r->resource->GetGPUVirtualAddress() + bindings[i].second;
-        view.SizeInBytes = UINT(buf->m_size - std::min(buf->m_size, bindings[i].second));
+        view.SizeInBytes = UINT(buf->m_size - std::min<uint32_t>(buf->m_size, bindings[i].second));
         view.StrideInBytes = stride;
         cbD->cmdList->IASetVertexBuffers(UINT(slot), 1, &view);
         cbD->currentVertexBuffers[slot] = buf->handles[0];
@@ -798,7 +1244,7 @@ void LRhiD3D12::setVertexInput(std::shared_ptr<LRhiCommandBuffer> cb, int startB
             if (r != nullptr) {
                 D3D12_INDEX_BUFFER_VIEW view{};
                 view.BufferLocation = r->resource->GetGPUVirtualAddress() + indexOffset;
-                view.SizeInBytes = UINT(ib->m_size - std::min(ib->m_size, indexOffset));
+                view.SizeInBytes = UINT(ib->m_size - std::min<uint32_t>(ib->m_size, indexOffset));
                 view.Format = indexFormat == LRhiCommandBuffer::IndexUInt32
                         ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
                 cbD->cmdList->IASetIndexBuffer(&view);
@@ -840,12 +1286,23 @@ void LRhiD3D12::setScissor(std::shared_ptr<LRhiCommandBuffer> cb, const LRhiScis
 
 void LRhiD3D12::setBlendConstants(std::shared_ptr<LRhiCommandBuffer> cb, const LColor &c)
 {
-
+    LD3D12CommandBuffer *cbD = dynamic_cast<LD3D12CommandBuffer *>(cb.get());
+    if (cbD == nullptr || cbD->cmdList == nullptr) {
+        return;
+    }
+    const float blend[4] = {
+        c.m_red / 255.0f, c.m_green / 255.0f, c.m_blue / 255.0f, c.m_alpha / 255.0f
+    };
+    cbD->cmdList->OMSetBlendFactor(blend);
 }
 
 void LRhiD3D12::setStencilRef(std::shared_ptr<LRhiCommandBuffer> cb, uint32_t refValue)
 {
-
+    LD3D12CommandBuffer *cbD = dynamic_cast<LD3D12CommandBuffer *>(cb.get());
+    if (cbD == nullptr || cbD->cmdList == nullptr) {
+        return;
+    }
+    cbD->cmdList->OMSetStencilRef(refValue);
 }
 
 void LRhiD3D12::setShadingRate(std::shared_ptr<LRhiCommandBuffer> cb, const LSize<int> &coarsePixelSize)
@@ -855,7 +1312,11 @@ void LRhiD3D12::setShadingRate(std::shared_ptr<LRhiCommandBuffer> cb, const LSiz
 
 void LRhiD3D12::draw(std::shared_ptr<LRhiCommandBuffer> cb, uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex, uint32_t firstInstance)
 {
-
+    LD3D12CommandBuffer *cbD = dynamic_cast<LD3D12CommandBuffer *>(cb.get());
+    if (cbD == nullptr || cbD->cmdList == nullptr || cbD->currentGraphicsPipeline == nullptr) {
+        return;
+    }
+    cbD->cmdList->DrawInstanced(vertexCount, instanceCount, firstVertex, firstInstance);
 }
 
 void LRhiD3D12::drawIndexed(std::shared_ptr<LRhiCommandBuffer> cb, uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex, int32_t vertexOffset, uint32_t firstInstance)
@@ -962,7 +1423,12 @@ bool LRhiD3D12::isClipDepthZeroToOne() const
 
 LMatrix4x4 LRhiD3D12::clipSpaceCorrMatrix() const
 {
-    return LMatrix4x4();
+    // 与 D3D11 后端一致：LMatrix4x4::perspective() 生成 OpenGL 风格 [-1, 1] 的 Z，
+    // 需要映射为 D3D 的 [0, 1]。注意 LMatrix4x4 构造函数按行主序接收参数。
+    return LMatrix4x4(1.0f, 0.0f, 0.0f, 0.0f,
+                      0.0f, 1.0f, 0.0f, 0.0f,
+                      0.0f, 0.0f, 0.5f, 0.5f,
+                      0.0f, 0.0f, 0.0f, 1.0f);
 }
 
 bool LRhiD3D12::isTextureFormatSupported(LRhiTexture::Format format, LRhiTexture::Flags flags) const
@@ -977,7 +1443,17 @@ bool LRhiD3D12::isFeatureSupported(LRhi::Feature feature) const
 
 int LRhiD3D12::resourceLimit(LRhi::ResourceLimit limit) const
 {
-    return 0;
+    switch (limit) {
+    case LRhi::TextureSizeMin:          return 1;
+    case LRhi::TextureSizeMax:          return D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    case LRhi::MaxColorAttachments:     return D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT;
+    case LRhi::FramesInFlight:          return LD3D12_FRAMES_IN_FLIGHT;
+    case LRhi::MaxAsyncReadbackFrames:  return LD3D12_FRAMES_IN_FLIGHT;
+    case LRhi::MaxUniformBufferRange:   return 65536;
+    case LRhi::TextureArraySizeMax:     return D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
+    case LRhi::MaxVertexInputs:         return D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT;
+    default:                            return 0;
+    }
 }
 
 const std::shared_ptr<LRhiNativeHandles> LRhiD3D12::nativeHandles()
@@ -1030,8 +1506,15 @@ void LRhiD3D12::setPipelineCacheData(const std::vector<uint8_t> &data)
 
 }
 
+LShader LRhiD3D12::guiVertexShader()
+{
+    return LRhiD3DHelper::guiVertexShader();
+}
 
-
+LShader LRhiD3D12::guiFragmentShader()
+{
+    return LRhiD3DHelper::guiFragmentShader();
+}
 
 // ---------------------------------------------------------------------------
 // 资源屏障
@@ -1737,9 +2220,14 @@ void LD3D12ShaderResourceBindings::destroy()
     for (int i = 0; i < LD3D12_FRAMES_IN_FLIGHT; ++i) {
         srvTable[i] = {};
         samplerTable[i] = {};
+        cbvTable[i] = {};
     }
     srvCount = 0;
     samplerCount = 0;
+    cbvCount = 0;
+    cbvTableRootParam = -1;
+    srvTableRootParam = -1;
+    samplerTableRootParam = -1;
 }
 
 LD3D12ObjectHandle LD3D12ShaderResourceBindings::createRootSignature(const LD3D12ShaderStageData *, int)
@@ -1760,6 +2248,35 @@ bool LD3D12ShaderResourceBindings::create()
     std::vector<D3D12_DESCRIPTOR_RANGE> samplerRanges;
     srvCount = 0;
     samplerCount = 0;
+    cbvTableRootParam = -1;
+    srvTableRootParam = -1;
+    samplerTableRootParam = -1;
+    cbvCount = 0;
+
+    std::vector<D3D12_ROOT_PARAMETER> params;
+    std::vector<D3D12_DESCRIPTOR_RANGE> cbvRanges;
+    for (const BindingInfo &info : infos) {
+        if (info.type == LRhiShaderResourceBinding::UniformBuffer) {
+            D3D12_DESCRIPTOR_RANGE range{};
+            range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+            range.NumDescriptors = 1;
+            range.BaseShaderRegister = UINT(info.binding);
+            range.RegisterSpace = 0;
+            range.OffsetInDescriptorsFromTableStart = cbvCount;
+            cbvRanges.push_back(range);
+            ++cbvCount;
+        }
+    }
+    if (!cbvRanges.empty()) {
+        // DXBC(SM5) 着色器与 root CBV 不兼容，统一使用 CBV 描述符表
+        cbvTableRootParam = int(params.size());
+        D3D12_ROOT_PARAMETER p{};
+        p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p.DescriptorTable.NumDescriptorRanges = UINT(cbvRanges.size());
+        p.DescriptorTable.pDescriptorRanges = cbvRanges.data();
+        p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params.push_back(p);
+    }
 
     for (const BindingInfo &info : infos) {
         if (info.type == LRhiShaderResourceBinding::SampledTexture ||
@@ -1793,8 +2310,8 @@ bool LD3D12ShaderResourceBindings::create()
         }
     }
 
-    std::vector<D3D12_ROOT_PARAMETER> params;
     if (!srvRanges.empty()) {
+        srvTableRootParam = int(params.size());
         D3D12_ROOT_PARAMETER p{};
         p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p.DescriptorTable.NumDescriptorRanges = UINT(srvRanges.size());
@@ -1803,6 +2320,7 @@ bool LD3D12ShaderResourceBindings::create()
         params.push_back(p);
     }
     if (!samplerRanges.empty()) {
+        samplerTableRootParam = int(params.size());
         D3D12_ROOT_PARAMETER p{};
         p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         p.DescriptorTable.NumDescriptorRanges = UINT(samplerRanges.size());
@@ -1862,6 +2380,36 @@ void LD3D12ShaderResourceBindings::updateResources(bool bindingsAreSorted)
     LD3D12DescriptorHeap &srvHeap = rhiD->shaderVisibleCbvSrvUavHeap.perFrameHeapSlice[slot];
     LD3D12DescriptorHeap &samplerHeap = rhiD->samplerMgr.shaderVisibleSamplerHeap.perFrameHeapSlice[slot];
 
+    if (cbvCount > 0) {
+        cbvTable[slot] = srvHeap.get(cbvCount);
+        uint32_t cbvIndex = 0;
+        for (const BindingInfo &info : bindingInfos()) {
+            if (info.type != LRhiShaderResourceBinding::UniformBuffer || info.buffer == nullptr) {
+                continue;
+            }
+            auto buf = std::dynamic_pointer_cast<LD3D12Buffer>(info.buffer);
+            LD3D12Resource *r = buf != nullptr && !buf->handles[0].isNull()
+                    ? rhiD->resourcePool.lookupRef(buf->handles[0]) : nullptr;
+            if (r != nullptr && r->resource != nullptr && cbvTable[slot].cpuHandle.ptr != 0) {
+                D3D12_CONSTANT_BUFFER_VIEW_DESC vd{};
+                // BufferLocation 必须按 256 字节对齐；SizeInBytes 也必须是 256 的倍数。
+                const UINT64 rawLocation = r->resource->GetGPUVirtualAddress() + info.offset;
+                const UINT64 alignedBase = rawLocation & ~UINT64(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1);
+                const UINT32 delta = UINT32(rawLocation - alignedBase);
+                UINT32 viewSize = (info.buffer->m_size + delta
+                                   + D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1)
+                        & ~(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1);
+                if (viewSize == 0) {
+                    viewSize = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
+                }
+                vd.BufferLocation = alignedBase;
+                vd.SizeInBytes = viewSize;
+                rhiD->dev->CreateConstantBufferView(
+                            &vd, srvHeap.incremented(cbvTable[slot], cbvIndex).cpuHandle);
+            }
+            ++cbvIndex;
+        }
+    }
     if (srvCount > 0) {
         srvTable[slot] = srvHeap.get(srvCount);
     }
@@ -2075,14 +2623,14 @@ bool LD3D12Texture::create()
     rtFormat = srvFormat;
     const bool isDepth = lD3d12IsDepthFormat(m_format);
     mipLevelCount = m_flags.testFlag(LRhiTextureFlag::MipMapped) ? lD3d12MipLevels(m_pixelSize) : 1;
-    sampleDesc.Count = uint32_t(std::max(1, m_sampleCount));
+    sampleDesc.Count = uint32_t(std::max<int>(1, m_sampleCount));
     sampleDesc.Quality = 0;
 
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    desc.Width = UINT64(std::max(1, m_pixelSize.m_x));
-    desc.Height = UINT(std::max(1, m_pixelSize.m_y));
-    desc.DepthOrArraySize = UINT16(std::max(1, m_arraySize));
+    desc.Width = UINT64(std::max<int>(1, m_pixelSize.m_x));
+    desc.Height = UINT(std::max<int>(1, m_pixelSize.m_y));
+    desc.DepthOrArraySize = UINT16(std::max<int>(1, m_arraySize));
     desc.MipLevels = UINT16(mipLevelCount);
     desc.Format = dxgiFormat;
     desc.SampleDesc = sampleDesc;
@@ -2102,9 +2650,22 @@ bool LD3D12Texture::create()
         state = D3D12_RESOURCE_STATE_RENDER_TARGET;
     }
 
+    D3D12_CLEAR_VALUE clearValue{};
+    D3D12_CLEAR_VALUE *clearPtr = nullptr;
+    if (isDepth) {
+        clearValue.Format = dxgiFormat;
+        clearValue.DepthStencil.Depth = 1.0f;
+        clearValue.DepthStencil.Stencil = 0;
+        clearPtr = &clearValue;
+    } else if (m_flags.testFlag(LRhiTextureFlag::RenderTarget)) {
+        clearValue.Format = dxgiFormat;
+        clearValue.Color[0] = clearValue.Color[1] = clearValue.Color[2] = clearValue.Color[3] = 0.0f;
+        clearPtr = &clearValue;
+    }
+
     D3D12MA::Allocation *alloc = nullptr;
     ID3D12Resource *res = nullptr;
-    if (FAILED(rhiD->vma.createResource(D3D12_HEAP_TYPE_DEFAULT, &desc, state, nullptr,
+    if (FAILED(rhiD->vma.createResource(D3D12_HEAP_TYPE_DEFAULT, &desc, state, clearPtr,
                                         &alloc, __uuidof(ID3D12Resource),
                                         reinterpret_cast<void **>(&res)))) {
         lWarn() << "rhi/d3d12: texture creation failed";
@@ -2129,6 +2690,7 @@ bool LD3D12Texture::create()
     }
 
     ++generation;
+    ++m_resourceVersion;
     return true;
 }
 
@@ -2305,13 +2867,13 @@ bool LD3D12RenderBuffer::create()
     if (dxgiFormat == DXGI_FORMAT_UNKNOWN) {
         dxgiFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
     }
-    sampleDesc.Count = uint32_t(std::max(1, m_sampleCount));
+    sampleDesc.Count = uint32_t(std::max<int>(1, m_sampleCount));
     sampleDesc.Quality = 0;
 
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    desc.Width = UINT64(std::max(1, m_pixelSize.m_x));
-    desc.Height = UINT(std::max(1, m_pixelSize.m_y));
+    desc.Width = UINT64(std::max<int>(1, m_pixelSize.m_x));
+    desc.Height = UINT(std::max<int>(1, m_pixelSize.m_y));
     desc.DepthOrArraySize = 1;
     desc.MipLevels = 1;
     desc.Format = dxgiFormat;
@@ -2470,6 +3032,180 @@ int LD3D12SwapChainRenderTarget::sampleCount() const
 }
 
 // ---------------------------------------------------------------------------
+// 纹理渲染目标
+// ---------------------------------------------------------------------------
+LD3D12TextureRenderTarget::LD3D12TextureRenderTarget(
+        std::shared_ptr<LRhiImplementation> rhi,
+        const LRhiTextureRenderTargetDescription &desc,
+        Flags flags)
+    : LRhiTextureRenderTarget(rhi, desc, flags), d(rhi)
+{
+}
+
+LD3D12TextureRenderTarget::~LD3D12TextureRenderTarget()
+{
+    destroy();
+}
+
+void LD3D12TextureRenderTarget::destroy()
+{
+    std::shared_ptr<LRhiD3D12> rhiD = std::dynamic_pointer_cast<LRhiD3D12>(m_rhi.lock());
+    for (int i = 0; i < LD3D12RenderTargetData::MAX_COLOR_ATTACHMENTS; ++i) {
+        if (ownsRtv[i] && rhiD != nullptr && rtv[i].isValid()) {
+            rhiD->rtvPool.release(rtv[i], 1);
+        }
+        ownsRtv[i] = false;
+        rtv[i] = {};
+        colorHandles[i] = {};
+        d.rtv[i] = {};
+    }
+    if (ownsDsv && rhiD != nullptr && dsv.isValid()) {
+        rhiD->dsvPool.release(dsv, 1);
+    }
+    ownsDsv = false;
+    dsv = {};
+    depthHandle = {};
+    d.dsv = {};
+    d.colorAttCount = 0;
+    d.dsAttCount = 0;
+}
+
+LSize<int> LD3D12TextureRenderTarget::pixelSize() const
+{
+    return d.pixelSize;
+}
+
+float LD3D12TextureRenderTarget::devicePixelRatio() const
+{
+    return d.dpr;
+}
+
+int LD3D12TextureRenderTarget::sampleCount() const
+{
+    return d.sampleCount;
+}
+
+std::shared_ptr<LRhiRenderPassDescriptor> LD3D12TextureRenderTarget::newCompatibleRenderPassDescriptor()
+{
+    auto p = makeInit<LD3D12RenderPassDescriptor>(m_rhi.lock());
+    if (p == nullptr) {
+        return nullptr;
+    }
+    for (const LRhiColorAttachment &att : m_desc.m_colorAttachments) {
+        if (p->colorAttachmentCount >= LD3D12RenderPassDescriptor::MAX_COLOR_ATTACHMENTS) {
+            break;
+        }
+        if (att.m_texture != nullptr) {
+            p->colorFormat[p->colorAttachmentCount] = int(att.m_texture->m_format);
+        } else if (att.m_renderBuffer != nullptr) {
+            p->colorFormat[p->colorAttachmentCount] = int(att.m_renderBuffer->backingFormat());
+        } else {
+            continue;
+        }
+        ++p->colorAttachmentCount;
+    }
+    if (m_desc.m_depthTexture != nullptr) {
+        p->hasDepthStencil = true;
+        p->dsFormat = int(m_desc.m_depthTexture->m_format);
+    } else if (m_desc.m_depthStencilBuffer != nullptr) {
+        p->hasDepthStencil = true;
+        p->dsFormat = int(m_desc.m_depthStencilBuffer->backingFormat());
+    }
+    p->sampleCount = (std::max)(1, d.sampleCount);
+    p->updateSerializedFormat();
+    return p;
+}
+
+bool LD3D12TextureRenderTarget::create()
+{
+    destroy();
+    std::shared_ptr<LRhiD3D12> rhiD = std::dynamic_pointer_cast<LRhiD3D12>(m_rhi.lock());
+    if (rhiD == nullptr || rhiD->dev == nullptr) {
+        return false;
+    }
+    d.pixelSize = LSize<int>(1, 1);
+    d.sampleCount = 1;
+    d.dpr = 1.0f;
+
+    for (const LRhiColorAttachment &att : m_desc.m_colorAttachments) {
+        if (d.colorAttCount >= LD3D12RenderTargetData::MAX_COLOR_ATTACHMENTS) {
+            break;
+        }
+        const int i = d.colorAttCount;
+        if (att.m_texture != nullptr) {
+            auto tex = std::dynamic_pointer_cast<LD3D12Texture>(att.m_texture);
+            LD3D12Resource *r = tex != nullptr && !tex->handle.isNull()
+                    ? rhiD->resourcePool.lookupRef(tex->handle) : nullptr;
+            if (r == nullptr || r->resource == nullptr) {
+                continue;
+            }
+            rtv[i] = rhiD->rtvPool.allocate(1);
+            if (!rtv[i].isValid()) {
+                lWarn() << "rhi/d3d12: texture render target RTV allocation failed";
+                continue;
+            }
+            D3D12_RENDER_TARGET_VIEW_DESC vd{};
+            vd.Format = tex->rtFormat;
+            vd.ViewDimension = tex->sampleDesc.Count > 1 ? D3D12_RTV_DIMENSION_TEXTURE2DMS
+                                                         : D3D12_RTV_DIMENSION_TEXTURE2D;
+            if (vd.ViewDimension == D3D12_RTV_DIMENSION_TEXTURE2D) {
+                vd.Texture2D.MipSlice = UINT((std::max)(0, att.m_level));
+                vd.Texture2D.PlaneSlice = 0;
+            }
+            rhiD->dev->CreateRenderTargetView(r->resource, &vd, rtv[i].cpuHandle);
+            ownsRtv[i] = true;
+            colorHandles[i] = tex->handle;
+            d.rtv[i] = rtv[i].cpuHandle;
+            d.pixelSize = tex->m_pixelSize;
+            d.sampleCount = tex->sampleDesc.Count;
+            ++d.colorAttCount;
+        } else if (att.m_renderBuffer != nullptr) {
+            auto rb = std::dynamic_pointer_cast<LD3D12RenderBuffer>(att.m_renderBuffer);
+            if (rb == nullptr || !rb->rtv.isValid()) {
+                continue;
+            }
+            rtv[i] = rb->rtv;
+            ownsRtv[i] = false;
+            colorHandles[i] = rb->handle;
+            d.rtv[i] = rb->rtv.cpuHandle;
+            d.pixelSize = rb->m_pixelSize;
+            d.sampleCount = rb->sampleDesc.Count;
+            ++d.colorAttCount;
+        }
+    }
+
+    if (m_desc.m_depthTexture != nullptr) {
+        auto tex = std::dynamic_pointer_cast<LD3D12Texture>(m_desc.m_depthTexture);
+        LD3D12Resource *r = tex != nullptr && !tex->handle.isNull()
+                ? rhiD->resourcePool.lookupRef(tex->handle) : nullptr;
+        if (r != nullptr && r->resource != nullptr) {
+            dsv = rhiD->dsvPool.allocate(1);
+            if (dsv.isValid()) {
+                D3D12_DEPTH_STENCIL_VIEW_DESC vd{};
+                vd.Format = tex->rtFormat;
+                vd.ViewDimension = tex->sampleDesc.Count > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS
+                                                             : D3D12_DSV_DIMENSION_TEXTURE2D;
+                rhiD->dev->CreateDepthStencilView(r->resource, &vd, dsv.cpuHandle);
+                ownsDsv = true;
+                depthHandle = tex->handle;
+                d.dsv = dsv.cpuHandle;
+                d.dsAttCount = 1;
+            }
+        }
+    } else if (m_desc.m_depthStencilBuffer != nullptr) {
+        auto rb = std::dynamic_pointer_cast<LD3D12RenderBuffer>(m_desc.m_depthStencilBuffer);
+        if (rb != nullptr && rb->dsv.isValid()) {
+            dsv = rb->dsv;
+            ownsDsv = false;
+            depthHandle = rb->handle;
+            d.dsv = rb->dsv.cpuHandle;
+            d.dsAttCount = 1;
+        }
+    }
+    return d.colorAttCount > 0;
+}
+
+// ---------------------------------------------------------------------------
 // 命令缓冲
 // ---------------------------------------------------------------------------
 LD3D12CommandBuffer::LD3D12CommandBuffer(std::shared_ptr<LRhiImplementation> rhi)
@@ -2510,7 +3246,6 @@ LD3D12SwapChain::LD3D12SwapChain(std::shared_ptr<LRhiImplementation> rhi)
 {
     sampleDesc.Count = 1;
     sampleDesc.Quality = 0;
-    window = m_window;
 }
 
 LD3D12SwapChain::~LD3D12SwapChain()
@@ -2577,18 +3312,18 @@ std::shared_ptr<LRhiRenderTarget> LD3D12SwapChain::currentFrameRenderTarget()
 
 std::shared_ptr<LRhiRenderTarget> LD3D12SwapChain::currentFrameRenderTarget(StereoTargetBuffer targetBuffer)
 {
-    return targetBuffer == RightBuffer
-            ? std::shared_ptr<LRhiRenderTarget>(&rtWrapperRight, [](LRhiRenderTarget *) {})
-            : currentFrameRenderTarget();
+    if(targetBuffer == RightBuffer){
+        return std::shared_ptr<LRhiRenderTarget>(&rtWrapperRight, [](LRhiRenderTarget *) {});
+    }else{
+        return currentFrameRenderTarget();
+    }
 }
 
 HWND LD3D12SwapChain::nativeHwnd() const
 {
-    if (nativeWindowHandle != nullptr) {
-        return reinterpret_cast<HWND>(nativeWindowHandle);
-    }
-    if (m_window != nullptr) {
-        return reinterpret_cast<HWND>(static_cast<uintptr_t>(m_window->winId()));
+    std::shared_ptr<LWindow> w = m_window.lock();
+    if (w != nullptr) {
+        return reinterpret_cast<HWND>(static_cast<uintptr_t>(w->winId()));
     }
     return nullptr;
 }
@@ -2633,12 +3368,18 @@ bool LD3D12SwapChain::ensureFrameResources()
     for (int i = 0; i < LD3D12_FRAMES_IN_FLIGHT; ++i) {
         FrameResources &fr = frameRes[i];
         if (fr.cmdList == nullptr) {
-            if (rhiD->cmdAllocators[i] == nullptr ||
-                FAILED(rhiD->dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                                    rhiD->cmdAllocators[i], nullptr,
-                                                    __uuidof(ID3D12GraphicsCommandList),
-                                                    reinterpret_cast<void **>(&fr.cmdList)))) {
-                lWarn() << "rhi/d3d12: CreateCommandList failed";
+            if (rhiD->cmdAllocators[i] == nullptr) {
+                lWarn() << "rhi/d3d12: null command allocator for frame slot" << i;
+                return false;
+            }
+            const HRESULT hr = rhiD->dev->CreateCommandList(
+                        0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                        rhiD->cmdAllocators[i], nullptr,
+                        __uuidof(D3D12GraphicsCommandList),
+                        reinterpret_cast<void **>(&fr.cmdList));
+            if (FAILED(hr)) {
+                lWarn() << "rhi/d3d12: CreateCommandList failed, hr =" << int(hr);
+                lDumpD3d12InfoQueue(rhiD->dev);
                 return false;
             }
             fr.cmdList->Close();
@@ -2769,7 +3510,6 @@ bool LD3D12SwapChain::createOrResize()
     if (!ensureFrameResources()) {
         return false;
     }
-    window = m_window;
 
     const std::shared_ptr<LRhiSwapChain> self = getPtrT<LRhiSwapChain>();
     rtWrapper.setSwapChain(self);
@@ -2890,23 +3630,6 @@ bool LD3D12SwapChain::createOrResize()
 // 图形管线
 // ---------------------------------------------------------------------------
 namespace {
-
-const LShaderCode *lD3d12FindShaderCode(const LRhiShaderStage &stage)
-{
-    LShaderKey key;
-    key.m_variant = stage.m_shaderVariant;
-    key.m_source = LShader::DxbcShader;
-    auto it = stage.m_shader.m_shaders.find(key);
-    if (it != stage.m_shader.m_shaders.end() && it->second != nullptr) {
-        return it->second.get();
-    }
-    key.m_source = LShader::DxilShader;
-    it = stage.m_shader.m_shaders.find(key);
-    if (it != stage.m_shader.m_shaders.end() && it->second != nullptr) {
-        return it->second.get();
-    }
-    return nullptr;
-}
 
 D3D12_BLEND lD3d12Blend(LRhiGraphicsPipeline::BlendFactor f)
 {
@@ -3123,23 +3846,55 @@ bool LD3D12GraphicsPipeline::create()
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
     desc.pRootSignature = rhiD->rootSignaturePool.lookup(rootSigHandle).rootSig;
 
-    bool hasVertex = false;
-    bool hasFragment = false;
+    bool hasStageRequied = false;
+    LFlags<LRhiFlag> rhiFlags = rhiD->rhiFlags;
+    if(m_flags.testFlag(LRhiGraphicsPipelineFlag::CompileShadersWithDebugInfo)){
+        rhiFlags |= LRhiFlag::EnableDebugMarkers;
+    }
+
+
+    // 字节码必须存活到 CreateGraphicsPipelineState 结束，否则 desc 中的指针会悬空
+    std::vector<std::vector<uint8_t>> shaderCodes;
+    shaderCodes.reserve(m_shaderStages.size());
     for (const LRhiShaderStage &stage : m_shaderStages) {
-        const LShaderCode *code = lD3d12FindShaderCode(stage);
-        if (code == nullptr || code->m_shader.empty()) {
+        std::vector<uint8_t> code = LRhiD3DHelper::compileShaderSource(stage.m_shader,
+                                                  LShader::StandardShader,
+                                                  rhiFlags, rhiD->defaultVersion, nullptr);
+        if (code.empty()) {
             continue;
         }
-        D3D12_SHADER_BYTECODE bytecode{ code->m_shader.data(), code->m_shader.size() };
-        if (stage.m_type == LRhiShaderStage::Vertex) {
-            desc.VS = bytecode;
-            hasVertex = true;
-        } else if (stage.m_type == LRhiShaderStage::Fragment) {
-            desc.PS = bytecode;
-            hasFragment = true;
+        shaderCodes.push_back(std::move(code));
+        const uint8_t *data = shaderCodes.back().data();
+        const size_t size = shaderCodes.back().size();
+        switch(stage.m_type){
+        case LRhiShaderStage::Vertex:{
+            desc.VS = D3D12_SHADER_BYTECODE(data, size);
+            hasStageRequied = true;
+            break;
+        }
+        case LRhiShaderStage::TessellationControl:{
+            desc.HS = D3D12_SHADER_BYTECODE(data, size);
+            break;
+        }
+        case LRhiShaderStage::TessellationEvaluation:{
+            desc.DS = D3D12_SHADER_BYTECODE(data, size);
+            break;
+        }
+        case LRhiShaderStage::Geometry:{
+            desc.GS = D3D12_SHADER_BYTECODE(data, size);
+            break;
+        }
+        case LRhiShaderStage::Fragment:{
+            desc.PS = D3D12_SHADER_BYTECODE(data, size);
+            hasStageRequied = true;
+            break;
+        }
+        default:{
+            break;
+        }
         }
     }
-    if (!hasVertex || !hasFragment) {
+    if (!hasStageRequied) {
         lWarn() << "rhi/d3d12: graphics pipeline requires vertex and fragment shaders";
         return false;
     }
@@ -3253,12 +4008,27 @@ bool LD3D12GraphicsPipeline::create()
 
     desc.NumRenderTargets = 1;
     desc.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
     if (m_renderPassDesc != nullptr) {
         std::shared_ptr<LD3D12RenderPassDescriptor> rp =
                 std::dynamic_pointer_cast<LD3D12RenderPassDescriptor>(m_renderPassDesc);
-        if (rp != nullptr && rp->colorAttachmentCount > 0 && rp->colorFormat[0] >= 0) {
-            desc.RTVFormats[0] = lD3d12TextureFormat(LRhiTexture::Format(rp->colorFormat[0]));
+        if (rp != nullptr) {
+            const int count = (std::min)(rp->colorAttachmentCount,
+                                         int(D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT));
+            desc.NumRenderTargets = UINT((std::max)(1, count));
+            for (int i = 0; i < count; ++i) {
+                desc.RTVFormats[i] = rp->colorFormat[i] >= 0
+                        ? lD3d12TextureFormat(LRhiTexture::Format(rp->colorFormat[i]))
+                        : DXGI_FORMAT_UNKNOWN;
+            }
+            if (rp->hasDepthStencil && rp->dsFormat >= 0) {
+                desc.DSVFormat = lD3d12TextureFormat(LRhiTexture::Format(rp->dsFormat));
+            }
         }
+    }
+    if (desc.DSVFormat == DXGI_FORMAT_UNKNOWN) {
+        desc.DepthStencilState.DepthEnable = FALSE;
+        desc.DepthStencilState.StencilEnable = FALSE;
     }
     desc.SampleDesc.Count = UINT((std::max)(1, m_sampleCount));
     desc.SampleDesc.Quality = 0;
@@ -3271,6 +4041,7 @@ bool LD3D12GraphicsPipeline::create()
                                                               reinterpret_cast<void **>(&pso));
     if (FAILED(hr)) {
         lWarn() << "rhi/d3d12: CreateGraphicsPipelineState failed, hr =" << int(hr);
+        lDumpD3d12InfoQueue(rhiD->dev);
         return false;
     }
     handle = LD3D12Pipeline::addToPool(&rhiD->pipelinePool, LD3D12Pipeline::Graphics, pso);

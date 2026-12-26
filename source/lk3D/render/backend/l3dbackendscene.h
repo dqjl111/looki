@@ -42,11 +42,24 @@ class LK3DDEF L3DBackendMaterialData : public LObject
 {
 public:
     LVector4D tint{1.0f, 1.0f, 1.0f, 1.0f};
+    uint8_t shadingModel{0};   // 0 = Unlit, 1 = Phong
+    LVector4D diffuse{1.0f, 1.0f, 1.0f, 1.0f};
+    LVector4D ambient{0.15f, 0.15f, 0.15f, 1.0f};
+    LVector4D specular{1.0f, 1.0f, 1.0f, 1.0f};
+    float shininess{150.0f};
     bool depthTest{true};
     bool depthWrite{true};
     uint8_t blendMode{0};
     uint8_t cullMode{0};
     uint64_t textureId{0};
+};
+
+// 点光源后端快照：颜色与强度，世界坐标由实体 worldMatrix 平移决定。
+class LK3DDEF L3DBackendLightData : public LObject
+{
+public:
+    LVector3D color{1.0f, 1.0f, 1.0f};
+    float intensity{1.0f};
 };
 
 class LK3DDEF L3DBackendTextureData : public LObject
@@ -79,6 +92,7 @@ public:
     std::vector<std::shared_ptr<L3DBackendDebugSkeletonData> > debugSkeletons;
     std::shared_ptr<L3DBackendMaterialData> material;
     std::shared_ptr<L3DBackendCameraData> camera;
+    std::shared_ptr<L3DBackendLightData> light;
     std::vector<std::wstring> layers;
 };
 
@@ -106,6 +120,12 @@ public:
     L3DViewportRect viewport;
     bool hasViewport{false};
     std::wstring layerFilter;
+
+    // 场景中第一个启用的点光源（世界坐标 + 颜色 * 强度）。
+    bool hasLight{false};
+    LVector3D lightPosition;
+    LVector3D lightColor{0.0f, 0.0f, 0.0f};
+    float lightIntensity{0.0f};
 };
 
 // 后端场景：由同步 job 每帧从前端 ECS 对账生成。

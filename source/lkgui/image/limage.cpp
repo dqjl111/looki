@@ -2136,6 +2136,21 @@ void LImage::setOffset(const LPoint<int> &off)
     m_offset = off;
 }
 
+bool LImage::reinterpretAsFormat(Format format)
+{
+    if (format <= Format::Invalid || format >= Format::NImageFormats){
+        return false;
+    }
+
+    if (m_format == format)
+        return true;
+    if (depthForFormat(format) != depthForFormat(m_format)){
+        return false;
+    }
+    m_format = format;
+    return true;
+}
+
 void LImage::createMonoColorTable()
 {
     switch (m_format) {

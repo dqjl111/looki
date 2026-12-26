@@ -64,6 +64,8 @@ public:
     virtual bool close();
     virtual void raise();
     virtual void lower();
+    virtual void requestUpdate();
+    virtual void deliverUpdateRequest();
 
     static std::shared_ptr<LScreen> initialGeometry(const std::shared_ptr<LWindow> w,
                                       const LRect<int> &initGeo,

@@ -348,6 +348,7 @@ public:
 
     void grabMouse(const LCursor& c);
     void releaseMouse();
+     void releaseKeyboard();
 
     static std::shared_ptr<LWidget> mouseGrabber();
     static std::shared_ptr<LWidget> keyboardGrabber();
@@ -362,6 +363,7 @@ public:
 
     double dpi() const;
     double dpiScaled(double value) const;
+    int devicePixelRatio() const;
 
     std::shared_ptr<LScreen> screen() const;
     bool setScreen(std::shared_ptr<LScreen> s);
@@ -382,6 +384,13 @@ public:
     void setMask(std::shared_ptr<LRegion> r);
     std::shared_ptr<LRegion> mask() const;
     void clearMask();
+
+    virtual LPlatformBackingStoreRhiConfig rhiConfig() const { return {}; }
+    virtual LFlags<LRhiBackingStoreFlag> rhiBackingStoreFlags() const {
+        return LFlags<LRhiBackingStoreFlag>();
+    }
+    virtual std::shared_ptr<LRhiTexture> rhiTextureLeft() const { return nullptr; }
+    virtual std::shared_ptr<LRhiTexture> rhiTextureRight() const { return nullptr; }
 protected:
     LWidgetData m_widgetData;
     std::unique_ptr<LWidgetExtra> m_pExtraData;
@@ -410,6 +419,8 @@ protected:
             uint32_t m_mouseGrabWithCursor : 1;
             uint32_t m_inheritsInputMethodHints :1;
             uint32_t m_paintLayout: 1;
+            uint32_t m_usesRhiFlush: 1;
+            uint32_t m_renderToTextureReallyDirty : 1;
         };
     };
 
@@ -498,6 +509,33 @@ protected:
     void handleSoftwareInputPanel(bool clickCausedFocus = false);
     int boundWidth(LDirection dir = LDirection::ToLeft, int flags = LRenderRule::All) const;
     LMargins<int> boundWidths(int flags = LRenderRule::All) const;
+    void sendPaintEvent(const LRect<int>& toBePainted);
+    void sendPaintEvent(const std::shared_ptr<LRegion> toBePainted);
+    virtual void recreate(){
+        destroy();
+        create();
+    }
+
+    virtual void beginCompose() { }
+    virtual void endCompose() { }
+    static void sendComposeStatus(std::shared_ptr<LWidget> w, bool end);
+    std::shared_ptr<LBackingStore> backingStore() const;
+    virtual std::shared_ptr<LImage> grabFramebuffer() { return nullptr; }
+
+    void setRenderToTexture() { m_renderToTexture = true; setTextureChildSeen(); }
+    void setTextureChildSeen()
+    {
+        if (m_textureChildSeen){
+            return;
+        }
+        m_textureChildSeen = 1;
+        if (!isWindow()) {
+            std::shared_ptr<LWidget> parent = parentT<LWidget>();
+            if (parent != nullptr){
+                parent->setTextureChildSeen();
+            }
+        }
+    }
 private:    
     void initDefaultQuitOnCloseAttribute();
     void createTLExtra();
@@ -505,6 +543,7 @@ private:
     void createRecursively();
     void createInner();
     void createTLSysExtra();
+    void deleteTLSysExtra();
     void destroy(bool destroyWindow = true,
                  bool destroySubWindows = true);
     std::shared_ptr<LLayout> takeLayout();
@@ -575,16 +614,13 @@ private:
 
     void syncBackingStore();
     void syncBackingStore(const std::shared_ptr<LRegion> region);
-
-    std::shared_ptr<LBackingStore> backingStore() const;
     void setBackingStore(std::shared_ptr<LBackingStore> store);
 
     LRect<int> clipRect() const;
     std::shared_ptr<LRegion> clipRegion() const;
     std::shared_ptr<LRegion> getOpaqueChildren();
 
-    void sendPaintEvent(const LRect<int>& toBePainted);
-    void sendPaintEvent(const std::shared_ptr<LRegion> toBePainted);
+
     virtual std::shared_ptr<LPaintDevice> paintScreenDevice();
 
     void paintSiblingsRecursive(std::shared_ptr<LPaintDevice> pdev,
@@ -609,7 +645,9 @@ private:
     void subtractOpaqueSiblings(std::shared_ptr<LRegion> source,
                                 bool *hasDirtySiblingsAbove = nullptr,
                                 bool alsoNonOpaque = false) const;
+    static void sendWindowChangeToTextureChildrenRecursively(const std::shared_ptr<LWidget> widget, LEvent::Type eventType);
 
+    std::shared_ptr<LWidget> closestParentWidgetWithWindowHandle() const;
     void deactivateWidgetCleanup();
     void updateContentsRect();
 

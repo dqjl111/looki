@@ -5,6 +5,8 @@
 #include "lkgui/rhi/lrhi.h"
 #include "lkgui/lsize.h"
 #include "lkgui/math/lmatrix4x4.h"
+#include <unordered_map>
+#include <vector>
 
 LK_NAMESPACE_BEGIN
 
@@ -124,10 +126,12 @@ public:
 
     virtual std::vector<uint8_t> pipelineCacheData() = 0;
     virtual void setPipelineCacheData(const std::vector<uint8_t> &data) = 0;
+    virtual LShader guiVertexShader()  = 0;
+    virtual LShader guiFragmentShader()  = 0;
 
-    static std::shared_ptr<LRhiImplementation> newInstance(LRhi::Implementation impl, std::shared_ptr<LRhiInitParams> params, std::shared_ptr<LRhiNativeHandles> importDevice);
+    static std::shared_ptr<LRhiImplementation> newInstance(LRhiApi impl, const LRhiInitParams& params, std::shared_ptr<LRhiNativeHandles> importDevice);
 
-    void prepareForCreate(std::shared_ptr<LRhi> rhi, LRhi::Implementation impl, LRhi::Flags flags, std::shared_ptr<LRhiAdapter> adapter);
+    void prepareForCreate(std::shared_ptr<LRhi> rhi, LRhiApi impl, LRhi::Flags flags, std::shared_ptr<LRhiAdapter> adapter);
 
     inline std::shared_ptr<LRhi> rhi() const{
         return m_rhi.lock();
@@ -137,7 +141,7 @@ protected:
     bool m_debugMarkers = false;
     int m_currentFrameSlot = 0;
     bool m_inFrame = false;
-    LRhi::Implementation m_implType;
+    LRhiApi m_implType;
     std::shared_ptr<LRhiAdapter> m_requestedRhiAdapter = nullptr;
     uint64_t resUpdPoolMap = 0;
 
@@ -220,6 +224,60 @@ bool LRhiRenderTargetAttachmentTracker::isUpToDate(const LRhiTextureRenderTarget
     updateResIdList<TexType, RenderBufferType>(desc, &resIdList);
     return resIdList == currentResIdList;
 }
+
+template <typename Key, uint32_t MaxBytes = 16 * 1024 * 1024>
+struct LRhiBinaryCache
+{
+    explicit LRhiBinaryCache(){ }
+
+    std::unordered_map<Key, std::vector<uint8_t> > data;
+    uint32_t dataByteSize = 0;
+    void clear()
+    {
+        data.clear();
+        dataByteSize = 0;
+    }
+
+    void insertWithCapacityLimit(const Key &key, const std::vector<uint8_t> &value)
+    {
+        const uint32_t entrySize = value.size();
+        auto it = data.find(key);
+        if (it != data.end()) {
+            dataByteSize -= it->second.size();
+            it->second = value;
+            dataByteSize += entrySize;
+            return;
+        }
+
+        if (dataByteSize + entrySize > MaxBytes) {
+            clear();
+        }
+
+        data[key] = value;
+        dataByteSize += entrySize;
+    }
+};
+
+struct LKGUIDEF LRhiBytecodeCacheKey {
+    std::vector<uint8_t> sourceHash;
+    std::vector<uint8_t> target;
+    std::vector<uint8_t> entryPoint;
+    uint16_t compileFlags;
+    friend LKGUIDEF bool operator==(const LRhiBytecodeCacheKey &, const LRhiBytecodeCacheKey &) noexcept;
+};
 LK_NAMESPACE_END
+
+template<>
+struct std::hash<_LK::LRhiBytecodeCacheKey>{
+    std::size_t operator()(const _LK::LRhiBytecodeCacheKey& key) const noexcept
+    {
+        uint32_t seed=0;
+        seed = XXH32(key.sourceHash.data(), key.sourceHash.size(), seed);
+        seed = XXH32(key.target.data(), key.sourceHash.size(), seed);
+        seed = XXH32(key.entryPoint.data(), key.sourceHash.size(), seed);
+        seed = _LK::lHashCombine(seed, key.compileFlags);
+        return seed;
+    }
+};
 
 #endif // LRHIIMPLEMENTATION_H

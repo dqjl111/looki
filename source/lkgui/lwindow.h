@@ -12,6 +12,7 @@
 #include "lkgui/lcursor.h"
 #include "lkgui/lguievent.h"
 #include "lkcore/lsignal.h"
+#include "lkgui/rhi/lrhi.h"
 #include <vector>
 
 LK_NAMESPACE_BEGIN
@@ -21,6 +22,8 @@ LK_NAMESPACE_BEGIN
 class LScreen;
 class LPlatformWindow;
 class LGuiApplication;
+class LBackingStoreRhiSupport;
+class LBackingStoreRhiCompositor;
 class LKGUIDEF LWindow : public LObject, public LSurface
 {
 public:
@@ -255,6 +258,7 @@ public:
     std::shared_ptr<LTexture> icon() const;
 
     void requestActivate();
+    void requestUpdate();
     static LWindowState effectiveState(LFlags<LWindowState> state);
 
 
@@ -321,14 +325,13 @@ protected:
     LSize<int> m_sizeIncrement;
 
     std::vector<std::weak_ptr<LWindow> > m_children;
-
+    std::shared_ptr<LRhiSwapChain> m_rhiSwapchain = nullptr;
     std::weak_ptr<LWindow> m_transientParent;
     bool m_blockedByModalWindow = false;
 
     LElapsedTimer m_lastComposeTime;
 
     LCursor m_cursor;
-
     void initWin(std::shared_ptr<LScreen> targetScreen = nullptr);
 
     void setTopLevelScreen(std::shared_ptr<LScreen> newScreen);
@@ -362,6 +365,8 @@ protected:
 
     friend class LPlatformWindow;
     friend class LGuiApplication;
+    friend class LBackingStoreRhiSupport;
+    friend class LBackingStoreRhiCompositor;
 };
 
 

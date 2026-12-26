@@ -224,6 +224,7 @@ public:
         Pointer = 218,                          // PointerEvent
 
         TabletTrackingChange = 219,             // tablet tracking state has changed
+        WindowAboutToChangeInternal = 221,      // internal for texture-based widgets
 
         // 512 reserved for Qt Jambi's MetaCall event
         // 513 reserved for Qt Jambi's DeleteOnMainThread event
@@ -234,7 +235,7 @@ public:
     };
 
 
-    LEvent(Type = None);
+    LEvent(Type = None, bool lazy = false);
     virtual ~LEvent();
     inline Type type() const { return static_cast<Type>(m_type); }
 
@@ -249,13 +250,16 @@ public:
 
     inline void markPosted(){ m_posted = true; }
     inline bool posted(){ return m_posted;}
+    inline void setLazy(bool lazy){ m_isLazy = lazy; }
+    inline bool isLazy(){ return m_isLazy;}
 protected:
     uint16_t m_type=0;
 
     uint16_t m_posted : 1;
     uint16_t m_spont : 1;
     uint16_t m_accept : 1;
-    uint16_t m_reserved : 13;
+    uint16_t m_isLazy : 1;
+    uint16_t m_reserved : 12;
 };
 
 

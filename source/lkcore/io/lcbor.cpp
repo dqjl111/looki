@@ -650,7 +650,7 @@ void LCbor::write (std::ostream &out) const {
     }
 }
 
-bool LCbor::read(std::string &filePath)
+bool LCbor::read(const std::string &filePath)
 {
     if(filePath.starts_with(":")){
         LResource resource(filePath);
@@ -673,7 +673,7 @@ bool LCbor::read(std::string &filePath)
     }
 }
 
-bool LCbor::write(std::string &filePath) const
+bool LCbor::write(const std::string &filePath) const
 {
     std::ofstream file(filePath);
     if (file.is_open()) {

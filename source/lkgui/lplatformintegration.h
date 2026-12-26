@@ -14,10 +14,7 @@
 LK_NAMESPACE_BEGIN
 enum class LPlatformCapability {
     ThreadedPixmaps = 1,
-    OpenGL,
-    ThreadedOpenGL,
     SharedGraphicsCache,
-    BufferQueueingOpenGL,
     WindowMasks,
     MultipleWindows,
     ApplicationState,
@@ -27,12 +24,9 @@ enum class LPlatformCapability {
     WindowManagement,
     WindowActivation, // whether requestActivate is supported
     SyncState,
-    RasterGLSurface,
-    AllGLFunctionsQueryable,
     ApplicationIcon,
     SwitchableWidgetComposition,
     TopStackedNativeChildWindows,
-    OpenGLOnRasterSurface,
     MaximizeUsingFullscreenGeometry
 };
 

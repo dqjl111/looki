@@ -46,6 +46,9 @@ struct L3DBatch
     L3DPipelineKey state;
     uint64_t textureId{0};   // 0 表示使用默认棋盘格纹理
     L3DSkinBatchData skin;
+    // 每批次 Globals 常量缓冲数据（ViewProjection/Model/材质/光照/骨骼调色板），
+    // 由逻辑线程计算，渲染线程直接写入该批次专属的 uniform buffer。
+    std::vector<float> constants;
 };
 
 // 归一化视口矩形（FrameGraph 的 L3DViewport 产出）。
@@ -73,7 +76,7 @@ struct L3DTextureUpload
 struct L3DFrameData
 {
     // 交错顶点：pos4 + color4 + uv2 + normal3 + weights4 + indices4 = 21 floats。
-    // 非蒙皮网格的 POSITION 直接存 clip space；蒙皮网格存局部坐标，由 VS 做 skin + MVP。
+    // POSITION 存模型局部坐标，由顶点着色器完成 MVP 变换与（可选的）GPU 蒙皮。
     std::vector<float> vertexData;
     std::vector<uint16_t> indexData;
     std::vector<L3DBatch> batches;    // 按管线状态 + 纹理分组的绘制批次

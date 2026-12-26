@@ -11,6 +11,7 @@ public:
 
 protected:
     virtual void sendPostedEvents(LFlags<LProcessEvents> flags= LProcessEvents::All);
+    std::atomic<bool> m_inSendPostedEvents{false};
 };
 
 LK_NAMESPACE_END

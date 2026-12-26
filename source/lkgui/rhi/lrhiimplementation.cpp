@@ -14,22 +14,20 @@ std::vector<std::shared_ptr<LRhiAdapter> > LRhiImplementation::enumerateAdapters
     return std::vector<std::shared_ptr<LRhiAdapter> >();
 }
 
-std::shared_ptr<LRhiImplementation> LRhiImplementation::newInstance(LRhi::Implementation impl, std::shared_ptr<LRhiInitParams> params, std::shared_ptr<LRhiNativeHandles> importDevice)
+std::shared_ptr<LRhiImplementation> LRhiImplementation::newInstance(LRhiApi impl, const LRhiInitParams& params, std::shared_ptr<LRhiNativeHandles> importDevice)
 {
     std::shared_ptr<LRhiImplementation> d = nullptr;
 
     switch (impl) {
 #ifdef WIN32
-    case LRhi::D3D:{
-        std::shared_ptr<LRhiD3D12InitParams> d3dParams = std::dynamic_pointer_cast<LRhiD3D12InitParams>(params);
+    case LRhiApi::D3D12:{
         std::shared_ptr<LRhiD3D12NativeHandles> d3dDev = std::dynamic_pointer_cast<LRhiD3D12NativeHandles>(importDevice);
-        d = makeInit<LRhiD3D12>(d3dParams, d3dDev);
+        d = makeInit<LRhiD3D12>(params, d3dDev);
         break;
     }
-    case LRhi::D3D11:{
-        std::shared_ptr<LRhiD3D11InitParams> d3dParams = std::dynamic_pointer_cast<LRhiD3D11InitParams>(params);
+    case LRhiApi::D3D11:{
         std::shared_ptr<LRhiD3D11NativeHandles> d3dDev = std::dynamic_pointer_cast<LRhiD3D11NativeHandles>(importDevice);
-        d = makeInit<LRhiD3d11>(d3dParams, d3dDev);
+        d = makeInit<LRhiD3d11>(params, d3dDev);
         break;
     }
 #endif
@@ -40,7 +38,7 @@ std::shared_ptr<LRhiImplementation> LRhiImplementation::newInstance(LRhi::Implem
     return d;
 }
 
-void LRhiImplementation::prepareForCreate(std::shared_ptr<LRhi> rhi, LRhi::Implementation impl, LRhi::Flags flags, std::shared_ptr<LRhiAdapter> adapter)
+void LRhiImplementation::prepareForCreate(std::shared_ptr<LRhi> rhi, LRhiApi impl, LRhi::Flags flags, std::shared_ptr<LRhiAdapter> adapter)
 {
     m_rhi = rhi;
 
@@ -49,5 +47,9 @@ void LRhiImplementation::prepareForCreate(std::shared_ptr<LRhi> rhi, LRhi::Imple
     m_requestedRhiAdapter = adapter;
 }
 
+
+LKGUIDEF bool operator==(const LRhiBytecodeCacheKey &a, const LRhiBytecodeCacheKey &b) noexcept{
+    return a.sourceHash == b.sourceHash && a.target == b.target && a.entryPoint == b.entryPoint && a.compileFlags == b.compileFlags;
+}
 
 LK_NAMESPACE_END

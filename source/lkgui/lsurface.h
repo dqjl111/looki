@@ -59,11 +59,9 @@ public:
 
     enum SurfaceType {
         RasterSurface,
-        OpenGLSurface,
-        RasterGLSurface,
-        OpenVGSurface,
         VulkanSurface,
-        MetalSurface
+        MetalSurface,
+        Direct3DSurface
     };
 
     LSurface();

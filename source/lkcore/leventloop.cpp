@@ -60,7 +60,7 @@ int LEventLoop::exec()
             break;
         }
 
-        if(threadData->m_events.empty()){
+        if(threadData->m_events.empty() || threadData->m_isAllEventLazy){
             if(waitTime >0){
                 std::unique_lock<std::mutex> lock(threadData->m_eventMutex);
                 threadData->m_cond.wait_for(lock, std::chrono::milliseconds(waitTime));

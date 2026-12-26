@@ -1,4 +1,4 @@
-#include "lkmedia/lvideowindow.h"
+﻿#include "lkmedia/lvideowindow.h"
 #include "lkcore/ldebug.h"
 #include <algorithm>
 #include <chrono>
@@ -97,7 +97,7 @@ bool LVideoWindow::ensureRhi()
     if (winId() == 0) {
         return false;
     }
-    m_rhi = LRhi::create(LRhi::D3D11);
+    m_rhi = LRhi::create(LRhiApi::D3D11);
     if (m_rhi == nullptr) {
         return false;
     }
@@ -431,6 +431,7 @@ bool LVideoWindow::ensureVideoResources(const LVideoFrame &frame)
         posAttr.m_name = "POSITION";
         LRhiVertexInputAttribute uvAttr;
         uvAttr.m_location = 1;
+        uvAttr.m_matrixSlice = 0;
         uvAttr.m_format = LRhiVertexInputAttribute::Float2;
         uvAttr.m_offset = 2 * sizeof(float);
         uvAttr.m_name = "TEXCOORD";

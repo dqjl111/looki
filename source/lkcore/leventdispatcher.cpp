@@ -32,6 +32,13 @@ std::shared_ptr<LEventDispatcher> LEventDispatcher::instance(LIThread *thread)
 
 bool LEventDispatcher::processEvents(LFlags<LProcessEvents>  flags)
 {
+    // recursion 允许嵌套事件循环正常分发，insertionOffset 限制本轮只处理进入时已有的事件
+    ++m_recursion;
+    struct RecursionGuard {
+        int &recursion;
+        ~RecursionGuard() { --recursion; }
+    } recursionGuard{m_recursion};
+
     std::shared_ptr<LIThreadData> threadData = m_data->m_threadData.lock();
     if(threadData != nullptr){
         if(!(flags & LProcessEvents::ExcludeObjectPoll)){
@@ -42,15 +49,20 @@ bool LEventDispatcher::processEvents(LFlags<LProcessEvents>  flags)
             std::unique_lock<std::mutex> lock(threadData->m_eventMutex);
             std::copy(threadData->m_events.begin(), threadData->m_events.end(), std::back_inserter(m_events));
             threadData->m_events.clear();
+            threadData->m_isAllEventLazy = true;
         }
 
-        while (!m_events.empty()) {
+        // 本轮只处理进入时已存在的事件，处理期间新入队的留到下一轮，避免自激活锁
+        const size_t insertionOffset = m_events.size();
+        size_t processed = 0;
+        while (processed < insertionOffset && !m_events.empty()) {
             if (threadData->m_state.load(std::memory_order_relaxed) !=  LIThreadData::Started){
                 break;
             }
 
             std::shared_ptr<LAsyncEvent> event = m_events.front();
             m_events.pop_front();
+            ++processed;
 
             switch(event->asyncType()){
             case LAsyncEvent::Slot:{
@@ -74,6 +86,19 @@ bool LEventDispatcher::processEvents(LFlags<LProcessEvents>  flags)
                 }
                 break;
             }
+            }
+        }
+
+        // 若本轮处理期间又有新事件入队，最外层退出时确保分发器被唤醒，
+        // 否则 Windows 模态循环里新事件会留在队列中饥饿
+        if (m_recursion == 1) {
+            bool hasMore = false;
+            {
+                std::unique_lock<std::mutex> lock(threadData->m_eventMutex);
+                hasMore = !threadData->m_events.empty();
+            }
+            if (hasMore) {
+                wakeUp();
             }
         }
 

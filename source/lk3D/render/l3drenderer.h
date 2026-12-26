@@ -1,4 +1,4 @@
-#ifndef L3DRENDERER_H
+﻿#ifndef L3DRENDERER_H
 #define L3DRENDERER_H
 
 #include "lk3D/render/backend/l3dbackendscene.h"
@@ -47,8 +47,8 @@ public:
                             const LSize<int> &pixelSize);
     void shutdown();
 
-    // 在外部已经 beginPass 的命令缓冲中录制一帧。
-    void renderExternal(const L3DBackendScene &scene, LRhiCommandBuffer *commandBuffer);
+    // 在 LRhiWidget 的离屏帧内录制一帧：内部负责 beginPass/endPass。
+    void renderExternal(const L3DBackendScene &scene, std::shared_ptr<LRhiCommandBuffer> commandBuffer);
 
     // 逻辑线程：从后端快照构建一帧数据并投递到队列。
     void prepareAndEnqueue(const L3DBackendScene &scene);
@@ -78,7 +78,7 @@ private:
     bool targetAvailable() const;
     void uploadFrameBuffers(const L3DFrameData &frame);
     void recordFrame(const L3DFrameData &frame,
-                     LRhiCommandBuffer *commandBuffer,
+                     std::shared_ptr<LRhiCommandBuffer> commandBuffer,
                      const LSize<int> &pixelSize);
 
     void startRenderThread();
@@ -96,6 +96,9 @@ private:
     std::shared_ptr<LRhiTexture> m_texture;
     std::shared_ptr<LRhiSampler> m_sampler;
     std::shared_ptr<LRhiShaderResourceBindings> m_srb;
+    // 默认常量缓冲：仅用于让管线根签名包含 b0（CBV）描述符表，
+    // 实际绘制时每个批次都会绑定自己的 SRB（b0 常量 + t0 纹理）。
+    std::shared_ptr<LRhiBuffer> m_defaultUniformBuffer;
     LShader m_vertexShader;
     LShader m_skinVertexShader;
     LShader m_fragmentShader;
@@ -110,16 +113,18 @@ private:
     };
     std::unordered_map<uint64_t, TextureEntry> m_textureCache;
 
-    // 每个批次一个独立常量缓冲，避免同一帧内重复 Map 覆盖前一批次的调色板。
-    struct SkinBatchEntry {
+    // 每个批次一个独立常量缓冲，避免同一帧内重复写入覆盖前一批次的矩阵与材质参数。
+    struct BatchEntry {
         std::shared_ptr<LRhiBuffer> uniformBuffer;
         std::shared_ptr<LRhiShaderResourceBindings> srb;
         uint64_t textureId{0};
+        uint64_t textureVersion{0};
+        bool hasTexture{false};
     };
-    std::vector<SkinBatchEntry> m_skinBatchCache;
+    std::vector<BatchEntry> m_batchCache;
 
-    uint32_t m_maxVertices{4096};
-    uint32_t m_maxIndices{12288};
+    uint32_t m_maxVertices{16384};
+    uint32_t m_maxIndices{65536};
     bool m_initialized{false};
 
     std::shared_ptr<L3DRenderQueue> m_queue;

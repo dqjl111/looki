@@ -59,6 +59,14 @@ void L3DEntity::removeComponent(const std::shared_ptr<L3DComponent> &component)
     markDirty();
 }
 
+void L3DEntity::setEnabled(bool enabled)
+{
+    if (m_enabled != enabled) {
+        m_enabled = enabled;
+        markDirty("enabled");
+    }
+}
+
 L3DComponent::L3DComponent(NodeType type)
     : L3DNode(type)
 {

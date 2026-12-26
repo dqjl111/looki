@@ -15,8 +15,6 @@
 #include <iterator>
 #include <algorithm>
 #include "lkwidgets/widget/labstractscrollarea.h"
-#include "lkwidgets/util/laction.h"
-#include "lkwidgets/widget/lmenu.h"
 #include "lkwidgets/dialog/ldialog.h"
 
 LK_NAMESPACE_BEGIN
@@ -83,6 +81,40 @@ static inline std::shared_ptr<LWindow> grabberWindow(const std::shared_ptr<LWidg
     return window;
 }
 
+// finds the first rhiconfig in the hierarchy that has enable==true
+static bool lEvaluateRhiConfigRecursive(const std::shared_ptr<LWidget> w, LPlatformBackingStoreRhiConfig *outConfig, LSurface::SurfaceType *outType)
+{
+    LPlatformBackingStoreRhiConfig config = w->rhiConfig();
+    if (config.m_enable) {
+        if (outConfig){
+            *outConfig = config;
+        }
+        if (outType){
+            *outType = config.surfaceType();
+        }
+        return true;
+    }
+    for (const std::shared_ptr<LTreeObj>& child : w->children()) {
+        if (const  std::shared_ptr<LWidget> childWidget = std::dynamic_pointer_cast<LWidget>(child)) {
+            if (lEvaluateRhiConfigRecursive(childWidget, outConfig, outType)) {
+                if (childWidget->testAttribute(LWidgetAttribute::NativeWindow))
+                    continue;
+
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool lEvaluateRhiConfig(const std::shared_ptr<LWidget> w, LPlatformBackingStoreRhiConfig *outConfig, LSurface::SurfaceType *outType)
+{
+    if (lEvaluateRhiConfigRecursive(w, outConfig, outType)) {
+        return true;
+    }
+    return false;
+}
+
 
 
 LWidget::LWidget(std::shared_ptr<LWidget> parent, LFlags<LWindowType> f): LTreeObj(nullptr)
@@ -100,8 +132,6 @@ LWidget::~LWidget()
 
     LApplication::removeWidget(nullptr); //清除变空的weak_ptr
     LApplication::m_mapper.erase(m_widgetData.winId);
-
-    destroy();
 }
 
 void LWidget::setWindowFlags(LFlags<LWindowType> flags)
@@ -3181,6 +3211,26 @@ void LWidget::sendPaintEvent(const std::shared_ptr<LRegion> toBePainted)
     LApplication::sendSpontaneousEvent(q, e);
 }
 
+void LWidget::sendComposeStatus(std::shared_ptr<LWidget> w, bool end)
+{
+    if (!w->m_textureChildSeen){
+        return;
+    }
+    if (end){
+        w->endCompose();
+    }else{
+        w->beginCompose();
+    }
+    for (std::shared_ptr<LTreeObj>& obj : w->m_children) {
+        std::shared_ptr<LWidget> cw = std::dynamic_pointer_cast<LWidget>(obj);
+        if(cw != nullptr){
+            if (!cw->isWindow() && !cw->isHidden() && cw->m_textureChildSeen){
+                sendComposeStatus(cw, end);
+            }
+        }
+    }
+}
+
 std::shared_ptr<LPaintDevice> LWidget::paintScreenDevice()
 {
     return nullptr;
@@ -3325,7 +3375,41 @@ void LWidget::drawWidget(std::shared_ptr<LPaintDevice> pdev,
                     endBackingStorePainting();
                 }
 
-                sendPaintEvent(toBePainted);
+                bool skipPaintEvent = false;
+                if (m_renderToTexture) {
+                    // This widget renders into a texture which is composed later. We just need to
+                    // punch a hole in the backingstore, so the texture will be visible.
+                    beginBackingStorePainting();
+                    if (repaintManager) {
+                        LPainter p(pdev);
+                        p.setCompositionMode(LCompositionMode::Source);
+                        p.fillRect(rectF(), LColorID::Transparent);
+                    } else if (!repaintManager) {
+                        // We are not drawing to a backingstore: fall back to LImage
+                        std::shared_ptr<LImage> img = grabFramebuffer();
+                        if(img != nullptr){
+                            // grabFramebuffer() always sets the format to RGB32
+                            // regardless of whether it is transparent or not.
+                            if (img->format() == LImage::Format::RGB32){
+                                img->reinterpretAsFormat(LImage::Format::ARGB32Premultiplied);
+                            }
+                            LPainter p(pdev);
+                            p.drawImage(rectF(), img, LRect<double>(0, 0, img->width(), img->height(), false));
+                        }
+                        skipPaintEvent = true;
+                    }
+                    endBackingStorePainting();
+                    if (m_renderToTextureReallyDirty){
+                        m_renderToTextureReallyDirty = 0;
+                    }else{
+                        skipPaintEvent = true;
+                    }
+                }
+
+                if (!skipPaintEvent) {
+                    //actually send the paint event
+                    sendPaintEvent(toBePainted);
+                }
                 if (repaintManager){
                     repaintManager->markNeedsFlush(q, toBePainted, offset);
                 }
@@ -3536,6 +3620,20 @@ void LWidget::subtractOpaqueSiblings(std::shared_ptr<LRegion> sourceRegion,
         parentOffset += pd->m_widgetData.crect.topLeft();
         dirtyParentClip = true;
     }
+}
+
+std::shared_ptr<LWidget> LWidget::closestParentWidgetWithWindowHandle() const
+{
+    std::shared_ptr<LWidget> parent = parentT<LWidget>();
+    while ((parent!=nullptr) && (parent->windowHandle() != nullptr)){
+        parent = parent->parentT<LWidget>();
+    }
+    if(parent != nullptr){
+        if(parent->windowHandle() == nullptr){
+            return nullptr;
+        }
+    }
+    return parent;
 }
 
 void LWidget::deactivateWidgetCleanup()
@@ -4080,6 +4178,18 @@ void LWidget::releaseMouse()
     }
 }
 
+void LWidget::releaseKeyboard()
+{
+    std::shared_ptr<LWidget> keyboardGrab = m_keyboardGrab.lock();
+    if (keyboardGrab.get() == this) {
+        std::shared_ptr<LWindow> window = grabberWindow(keyboardGrab);
+        if (window != nullptr) {
+             window->setKeyboardGrabEnabled(false);
+        }
+        keyboardGrab = nullptr;
+    }
+}
+
 std::shared_ptr<LWidget> LWidget::mouseGrabber()
 {
     return m_mouseGrab.lock();
@@ -4146,6 +4256,18 @@ double LWidget::dpi() const
 double LWidget::dpiScaled(double value) const
 {
     return lDpiScaled(value, dpi());
+}
+
+int LWidget::devicePixelRatio() const
+{
+    std::shared_ptr<LBackingStore> store = backingStore();
+    if(store != nullptr){
+        std::shared_ptr<LPaintDevice> dev = store->paintDevice();
+        if(dev != nullptr){
+            return dev->devicePixelRatio();
+        }
+    }
+    return 1;
 }
 
 void LWidget::enforceNativeChildren()
@@ -4332,8 +4454,7 @@ void LWidget::createInner()
     }
 
     LSurfaceFormat format = win->requestedFormat();
-    if ((flags & LWindowType::Window) && win->surfaceType() != LSurface::OpenGLSurface
-        && testAttribute(LWidgetAttribute::TranslucentBackground)) {
+    if ((flags & LWindowType::Window) && testAttribute(LWidgetAttribute::TranslucentBackground)) {
         format.m_alphaBufferSize = 8;
     }
     win->setFormat(format);
@@ -4383,6 +4504,15 @@ void LWidget::createInner()
             setAttribute(LWidgetAttribute::PaintOnScreen, true);
         }
     }
+
+    LPlatformBackingStoreRhiConfig rhiConfig;
+    m_usesRhiFlush = lEvaluateRhiConfig(q, &rhiConfig, nullptr);
+    if (m_usesRhiFlush && store != nullptr) {
+        // Trigger creation of support infrastructure up front,
+        // now that we have a specific RHI configuration.
+        store->handle()->createRhi(win, rhiConfig);
+    }
+
     setWindowModifiedHelper();
 
     if (win->handle()) {
@@ -4624,6 +4754,28 @@ void LWidget::setWindowModality(LWindowModality windowModality)
     setAttribute(LWidgetAttribute::SetWindowModality, true);
 }
 
+void LWidget::sendWindowChangeToTextureChildrenRecursively(const std::shared_ptr<LWidget> widget, LEvent::Type eventType)
+{
+    if (widget->m_renderToTexture) {
+        std::shared_ptr<LEvent> e = std::make_shared<LEvent>(eventType);
+        LCoreApplication::sendEvent(widget, e);
+    }
+
+    for (const std::shared_ptr<LTreeObj>& c : widget->children()) {
+        const std::shared_ptr<LWidget> w = std::dynamic_pointer_cast<LWidget>(c);
+        if (w && !w->isWindow()){
+            sendWindowChangeToTextureChildrenRecursively(w, eventType);
+        }
+    }
+
+    // Notify QWidgetWindow after we've notified all child QWidgets
+    std::shared_ptr<LWindow> window = widget->windowHandle(LWidget::WinHandleMode::Direct);
+    if (window != nullptr) {
+        std::shared_ptr<LEvent> e = std::make_shared<LEvent>(eventType);
+        LCoreApplication::sendEvent(window, e);
+    }
+}
+
 void LWidget::setParent(std::shared_ptr<LTreeObj> parent)
 {
     std::shared_ptr<LWidget> p = std::dynamic_pointer_cast<LWidget>(parent);
@@ -4644,7 +4796,8 @@ void LWidget::setParent(std::shared_ptr<LWidget> parentIn, LFlags<LWindowType> f
 {
     bool resized = testAttribute(LWidgetAttribute::Resized);
     bool wasCreated = testAttribute(LWidgetAttribute::WStateCreated);
-    std::shared_ptr<LWidget>  oldtlw = window();
+    std::shared_ptr<LWidget> oldtlw = window();
+    std::shared_ptr<LWidget> oldParentWithWindow = closestParentWidgetWithWindowHandle();
 
     if (f & LWindowType::Window){ // Frame geometry likely changes, refresh.
         m_widgetData.fstrutDirty = true;
@@ -4685,12 +4838,33 @@ void LWidget::setParent(std::shared_ptr<LWidget> parentIn, LFlags<LWindowType> f
         }
     }
 
+    // texture-based widgets need a pre-notification when their associated top-level window changes
+    // This is not under the wasCreated/newParent conditions above in order to also play nice with QDockWidget.
+    const bool oldWidgetUsesRhiFlush = oldParentWithWindow ? oldParentWithWindow->m_usesRhiFlush
+                                                           : oldtlw->m_usesRhiFlush;
+
+    if(oldWidgetUsesRhiFlush ){
+        if(parentIn == nullptr){
+            if(pw != nullptr){
+                sendWindowChangeToTextureChildrenRecursively(tThis, LEvent::WindowAboutToChangeInternal);
+            }
+        }else{
+            if(parentIn->window() != oldtlw){
+                sendWindowChangeToTextureChildrenRecursively(tThis, LEvent::WindowAboutToChangeInternal);
+            }
+        }
+    }
+
     std::shared_ptr<LWidget> tFocusChild = m_focusChild.lock();
     if (newParent && isAncestorOf(tFocusChild)){
         tFocusChild->clearFocus();
     }
 
     setParentSys(parentIn, f);
+    if (m_textureChildSeen && parentIn) {
+        // set the textureChildSeen flag up the whole parent chain
+        parentIn->setTextureChildSeen();
+    }
 
     if (desktopWidget != nullptr){
         parentIn = nullptr;
@@ -4715,7 +4889,6 @@ void LWidget::setParent(std::shared_ptr<LWidget> parentIn, LFlags<LWindowType> f
     if (!useStyleSheetPropagationInWidgetStyles && !testAttribute(LWidgetAttribute::StyleSheet)){
         if (parentIn != nullptr) {
             if(parentIn->testAttribute(LWidgetAttribute::StyleSheet)){
-//                const auto pd = parentIn->d_fun_dic();
                 m_inheritedFontResolveMask = parentIn->m_directFontResolveMask | parentIn->m_inheritedFontResolveMask;
                 m_inheritedPaletteResolveMask = parentIn->m_directPaletteResolveMask | parentIn->m_inheritedPaletteResolveMask;
                 resolveFont();
@@ -4753,6 +4926,12 @@ void LWidget::setParent(std::shared_ptr<LWidget> parentIn, LFlags<LWindowType> f
         LCoreApplication::sendEvent(tThis, e);
     }
 
+    // texture-based widgets need another event when their top-level window
+    // changes (more precisely, has already changed at this point)
+    if (oldWidgetUsesRhiFlush && oldtlw != window()){
+        sendWindowChangeToTextureChildrenRecursively(tThis, LEvent::WindowChangeInternal);
+    }
+
     if (!wasCreated) {
         if (isWindow()){
             std::shared_ptr<LWidget> p =parentT<LWidget>();
@@ -4772,6 +4951,44 @@ void LWidget::setParent(std::shared_ptr<LWidget> parentIn, LFlags<LWindowType> f
     if(m_pExtraData != nullptr){
         if(m_pExtraData->hasWindowContainer){
             LWindowContainer::parentWasChanged(tThis);
+        }
+    }
+
+    std::shared_ptr<LWidget> newParentWithWindow = closestParentWidgetWithWindowHandle();
+    if (newParentWithWindow!=nullptr && newParentWithWindow != oldParentWithWindow) {
+        LPlatformBackingStoreRhiConfig rhiConfig;
+        LSurface::SurfaceType surfaceType = LSurface::RasterSurface;
+
+        // First evaluate whether the reparented widget uses RHI.
+        // We do this as a separate step because the performance
+        // implications of always checking the native parent are
+        // problematic when it comes to large widget trees.
+        if (lEvaluateRhiConfig(tThis, &rhiConfig, &surfaceType)) {
+            // Then check whether the native parent requires RHI
+            // as a result. It may not, if this widget is a native
+            // window, and can handle its own RHI flushing.
+            if (lEvaluateRhiConfig(newParentWithWindow, nullptr, nullptr)) {
+                // Finally, check whether we need to recreate the
+                // native parent to enable RHI flushing.
+                std::shared_ptr<LWindow>  existingWindow = newParentWithWindow->windowHandle();
+                auto existingSurfaceType = existingWindow->surfaceType();
+                if (existingSurfaceType != surfaceType) {
+                    const auto windowStateBeforeDestroy = newParentWithWindow->windowState();
+                    const auto visibilityBeforeDestroy = newParentWithWindow->isVisible();
+                    const auto positionBeforeDestroy = newParentWithWindow->pos();
+                    newParentWithWindow->recreate();
+
+                    newParentWithWindow->windowHandle()->setWindowStates(windowStateBeforeDestroy);
+                    newParentWithWindow->move(positionBeforeDestroy);
+                    setVisible(visibilityBeforeDestroy);
+                } else if (std::shared_ptr<LBackingStore>  backingStore = newParentWithWindow->backingStore()) {
+                    // If we don't recreate we still need to make sure the native parent
+                    // widget has a RHI config that the reparented widget can use.
+                    backingStore->handle()->createRhi(existingWindow, rhiConfig);
+                    // And that it knows it's now flushing with RHI
+                    newParentWithWindow->m_usesRhiFlush = true;
+                }
+            }
         }
     }
 }
@@ -5020,6 +5237,11 @@ void LWidget::update()
 
 void LWidget::update(const LRect<int> &r)
 {
+    if (m_renderToTexture && !isVisible()) {
+        m_renderToTextureReallyDirty = 1;
+        return;
+    }
+
     if (!isVisible() || !updatesEnabled()){
         return;
     }
@@ -5047,6 +5269,11 @@ void LWidget::update(const LRect<int> &r)
 
 void LWidget::update(const std::shared_ptr<LRegion> r)
 {
+    if (m_renderToTexture && !isVisible()) {
+        m_renderToTextureReallyDirty = 1;
+        return;
+    }
+
     if (!isVisible() || !updatesEnabled() || r== nullptr || r->isEmpty()){
         return;
     }
@@ -5754,9 +5981,66 @@ void LWidget::createTLSysExtra()
     }
 }
 
+
+void LWidget::deleteTLSysExtra()
+{
+    std::shared_ptr<LWidget> tThis = getPtrT<LWidget>();
+    if (m_pExtraData && m_pExtraData->topExtra) {
+        if (m_pExtraData->hasWindowContainer){
+            LWindowContainer::toplevelAboutToBeDestroyed(tThis);
+        }
+        if(m_pExtraData->topExtra->window != nullptr){
+            m_pExtraData->topExtra->window->close();
+        }
+        m_pExtraData->topExtra->window = nullptr;
+    }
+}
+
+
 void LWidget::destroy(bool destroyWindow, bool destroySubWindows)
 {
-    //Todo
+    std::shared_ptr<LWidget> p = parentT<LWidget>();
+
+    if (!isWindow() && p){
+        p->invalidateBackingStore(geometry());
+    }
+    deactivateWidgetCleanup();
+
+    std::shared_ptr<LWidget> tThis = getPtrT<LWidget>();
+    if ((windowType() == LWindowType::Popup) && lWApp){
+        lWApp->closePopup(tThis);
+    }
+
+    if (tThis == lWApp->activeWindow()){
+        LApplication::setActiveWindow(nullptr);
+    }
+    if (LWidget::mouseGrabber() == tThis){
+        releaseMouse();
+    }
+    if (LWidget::keyboardGrabber() == tThis){
+        releaseKeyboard();
+    }
+
+    setAttribute(LWidgetAttribute::WStateCreated, false);
+
+    if (destroySubWindows) {
+        for (std::shared_ptr<LTreeObj>& obj : m_children) {
+            std::shared_ptr<LWidget> widget = std::dynamic_pointer_cast<LWidget>(obj);
+            if (widget && widget->testAttribute(LWidgetAttribute::NativeWindow)) {
+                if (widget->windowHandle()) {
+                    widget->destroy();
+                }
+            }
+        }
+    }
+    if (destroyWindow) {
+        deleteTLSysExtra();
+    } else {
+        if (p && p->testAttribute(LWidgetAttribute::WStateCreated)) {
+            hideSys();
+        }
+    }
+    setWinId(0);
 }
 
 std::shared_ptr<LLayout>  LWidget::takeLayout()

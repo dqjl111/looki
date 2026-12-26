@@ -215,35 +215,13 @@ class LTestMainWindow : public LMainWindow
 
 protected:
     virtual void initSpecific() override{
-        // TEMP: 验证 LRhi 门面 + D3D12 后端
-        {
-            auto rhi = LRhi::create(LRhi::D3D);
-            if (rhi != nullptr) {
-                lWarn() << "[rhi] backend:" << rhi->backendName()
-                        << "yUpNDC:" << int(rhi->isYUpInNDC())
-                        << "depth01:" << int(rhi->isClipDepthZeroToOne())
-                        << "ubufAlign:" << rhi->ubufAlignment();
-                auto buf = rhi->newBuffer(LRhiBuffer::Static, LRhiBufferUsage::Vertex, 4096);
-                lWarn() << "[rhi] buffer:" << int(buf != nullptr && buf->create());
-                auto tex = rhi->newTexture(LRhiTexture::RGBA8, LSize<int>(64, 64));
-                lWarn() << "[rhi] texture:" << int(tex != nullptr && tex->create());
-                auto sampler = rhi->newSampler(LRhiSampler::Linear, LRhiSampler::Linear,
-                                               LRhiSampler::Linear, LRhiSampler::ClampToEdge,
-                                               LRhiSampler::ClampToEdge, LRhiSampler::ClampToEdge);
-                lWarn() << "[rhi] sampler:" << int(sampler != nullptr && sampler->create());
-            } else {
-                lWarn() << "[rhi] create D3D11 failed";
-            }
-        }
         std::shared_ptr<LTexture> icon = std::make_shared<LTexture>(":/resfile/logo.png");
-        setBaseSize(800, 500);
         setWindowIcon(icon);
-        // setStyleSheet(":/resfile/style.css");
+        setBaseSize(800, 500);
 
         std::shared_ptr<LVBoxLayout> layout = std::make_shared<LVBoxLayout>();
         layout->setName("Main layout");
         setLayout(layout);
-
 
         std::shared_ptr<LMenuBar> menuBar = makeInit<LMenuBar>();
         menuBar->setName("菜单栏");
@@ -298,6 +276,7 @@ protected:
         }
         //tabBar->setCanCloseAction(true);
         layout->addWidget(tabBar);
+        tabBar->sigCurrentChanged.connect(this, &LTestMainWindow::onTabChanged);
 
         // 标签栏对应的页面容器：用 tab 切换页面
         tabStack = makeInit<LStackedWidget>();
@@ -471,7 +450,6 @@ protected:
             tabStack->addWidget(page);
         }
 
-        tabBar->sigCurrentChanged.connect(this, &LTestMainWindow::onTabChanged);
         layout->addWidget(tabStack);
         tabStack->setCurrentIndex(0);
 

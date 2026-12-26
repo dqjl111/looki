@@ -567,6 +567,23 @@ enum class LPathFilter : uint16_t{
 };
 L_EN_FLAGS(LPathFilter)
 
+
+enum class LRhiApi : uint8_t{
+    Null,
+    Vulkan,
+    Metal,
+    D3D12,
+    D3D11
+};
+
+enum LRhiBackingStoreFlag {
+    StacksOnTop = 0x01,
+    TextureIsSrgb = 0x02,
+    NeedsPremultipliedAlphaBlending = 0x04,
+    MirrorVertically = 0x08
+};
+L_EN_FLAGS(LRhiBackingStoreFlag)
+
 LK_NAMESPACE_END
 
 #endif // LENUMS_H

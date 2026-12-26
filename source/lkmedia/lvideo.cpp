@@ -1,4 +1,4 @@
-#include "lkmedia/lvideo.h"
+﻿#include "lkmedia/lvideo.h"
 #include "lkmedia/lvideoaudiobridge.h"
 #include "lkgui/rhi/lrhi.h"
 #include "lkcore/lookiconfig.h"
@@ -47,7 +47,7 @@ bool LVideoPlayer::initialize(const LVideoBackendDesc &desc)
 
     LVideoBackendDesc backendDesc = desc;
     if (backendDesc.rhi == nullptr) {
-        backendDesc.rhi = LRhi::create(LRhi::D3D11);
+        backendDesc.rhi = LRhi::create(LRhiApi::D3D11);
     }
     if (backendDesc.rhi == nullptr) {
         lWarn() << "lkmedia: failed to create RHI for video backend";

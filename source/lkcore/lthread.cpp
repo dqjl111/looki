@@ -53,9 +53,9 @@ bool LIThread::isMain()
     return false;
 }
 
-
 LMainThread::LMainThread()
 {
+    m_threadData->m_thread.store(this, std::memory_order_release);
     m_threadData->m_state.store(LIThreadData::Stopped, std::memory_order_release);
 }
 

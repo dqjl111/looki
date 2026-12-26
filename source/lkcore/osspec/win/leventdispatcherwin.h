@@ -10,7 +10,8 @@
 LK_NAMESPACE_BEGIN
 
 enum {
-    WM_LK_SENDPOSTEDEVENTS = WM_USER
+    WM_LK_SENDPOSTEDEVENTS = WM_USER,
+    SendPostedEventsTimerId = ~1u
 };
 
 class LWinMsgContext;
@@ -25,6 +26,7 @@ public:
     virtual void init() override;
 protected:
     virtual void sendPostedEvents(LFlags<LProcessEvents> flags= LProcessEvents::All);
+    void startPostedEventsTimer();
 
     static LRESULT L_WIN_CALLBACK loukeWinInternalProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp);
     static LRESULT L_WIN_CALLBACK loukeWindowMessageHook(int code, WPARAM wp, LPARAM lp);
@@ -32,6 +34,7 @@ protected:
     friend class LWinMsgContext;
     HWND m_internalHwnd = nullptr;
     std::atomic_bool m_wakeUps = false;
+    UINT m_sendPostedEventsTimerId = 0;
 };
 
 LK_NAMESPACE_END

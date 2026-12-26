@@ -1,21 +1,17 @@
-#include "lrhid3d11.h"
+﻿#include "lrhid3d11.h"
 #include "lkgui/paint/lcolor.h"
 #include "lkcore/ldebug.h"
 
 #include <algorithm>
 #include <cstring>
 #include <utility>
-
-// windows.h 把 max/min 定义成宏，会破坏下面用到的 std::max/std::min
-#ifdef max
-#  undef max
-#endif
-#ifdef min
-#  undef min
-#endif
+#include "lkgui/lwindow.h"
+#include "lrhid3dhelper.h"
+#include <atomic>
+#include <d3dcompiler.h>
+#include <comdef.h>
 
 LK_NAMESPACE_BEGIN
-
 // ---------------------------------------------------------------------------
 // 格式映射
 // ---------------------------------------------------------------------------
@@ -52,6 +48,31 @@ DXGI_FORMAT LRhiD3d11::toDxgiFormat(LRhiTexture::Format f)
     }
 }
 
+static uint32_t lD3d11BytesPerPixel(DXGI_FORMAT f)
+{
+    switch (f) {
+    case DXGI_FORMAT_R8_UNORM: case DXGI_FORMAT_R8_SNORM: case DXGI_FORMAT_R8_UINT:
+    case DXGI_FORMAT_R8_SINT: case DXGI_FORMAT_A8_UNORM:
+        return 1;
+    case DXGI_FORMAT_R8G8_UNORM: case DXGI_FORMAT_R8G8_SNORM: case DXGI_FORMAT_R16_FLOAT:
+    case DXGI_FORMAT_R16_UNORM: case DXGI_FORMAT_R16_UINT:
+        return 2;
+    case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8A8_UNORM: case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_R16G16_FLOAT: case DXGI_FORMAT_R16G16_UNORM:
+    case DXGI_FORMAT_R32_FLOAT: case DXGI_FORMAT_R32_UINT: case DXGI_FORMAT_R32_SINT:
+    case DXGI_FORMAT_D24_UNORM_S8_UINT: case DXGI_FORMAT_D32_FLOAT:
+        return 4;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_UNORM:
+    case DXGI_FORMAT_R32G32_FLOAT: case DXGI_FORMAT_R32G32_UINT:
+        return 8;
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: case DXGI_FORMAT_R32G32B32A32_UINT:
+        return 16;
+    default:
+        return 4;
+    }
+}
+
 bool LRhiD3d11::shaderByteCode(const LShader &shader, LShaderKey key, std::vector<uint8_t> *out)
 {
     auto it = shader.m_shaders.find(key);
@@ -67,16 +88,16 @@ bool LRhiD3d11::shaderByteCode(const LShader &shader, LShaderKey key, std::vecto
 // ---------------------------------------------------------------------------
 // LRhiD3d11
 // ---------------------------------------------------------------------------
-LRhiD3d11::LRhiD3d11(std::shared_ptr<LRhiD3D11InitParams> params,
+LRhiD3d11::LRhiD3d11(const LRhiInitParams& params,
                      std::shared_ptr<LRhiD3D11NativeHandles> importDevice)
-    : m_params(std::move(params))
-    , m_import(std::move(importDevice))
+    : m_import(std::move(importDevice))
 {
 }
 
 LRhiD3d11::~LRhiD3d11()
 {
-    destroy();
+    m_cb.reset();
+    destroyDevice();
 }
 
 bool LRhiD3d11::createDevice()
@@ -91,7 +112,7 @@ bool LRhiD3d11::createDevice()
 
     if (m_device == nullptr) {
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        if (m_params != nullptr && m_params->enableDebugLayer) {
+        if (m_rhiFlags & LRhiFlag::EnableDebugMarkers) {
             flags |= D3D11_CREATE_DEVICE_DEBUG;
         }
         static const D3D_FEATURE_LEVEL levels[] = {
@@ -178,13 +199,14 @@ void LRhiD3d11::destroyDevice()
 
 bool LRhiD3d11::create(LFlags<LRhiFlag> flags)
 {
-    (void)flags;
+    m_rhiFlags = flags;
+
     if (!createDevice()) {
         return false;
     }
     m_debugMarkers = m_debugMarkers || m_featureLevel >= D3D_FEATURE_LEVEL_11_0;
 
-    m_cb = makeInit<LRhiD3d11CommandBuffer>(getPtrT<LRhiImplementation>());
+    m_cb = makeInit<LD3d11CommandBuffer>(getPtrT<LRhiImplementation>());
     if (m_cb != nullptr) {
         m_cb->m_context = m_context;
     }
@@ -200,24 +222,24 @@ void LRhiD3d11::destroy()
 // ---- 资源工厂 ----
 std::shared_ptr<LRhiGraphicsPipeline> LRhiD3d11::createGraphicsPipeline()
 {
-    return makeInit<LRhiD3d11GraphicsPipeline>(getPtrT<LRhiImplementation>());
+    return makeInit<LD3d11GraphicsPipeline>(getPtrT<LRhiImplementation>());
 }
 
 std::shared_ptr<LRhiComputePipeline> LRhiD3d11::createComputePipeline()
 {
-    return makeInit<LRhiD3d11ComputePipeline>(getPtrT<LRhiImplementation>());
+    return makeInit<LD3d11ComputePipeline>(getPtrT<LRhiImplementation>());
 }
 
 std::shared_ptr<LRhiShaderResourceBindings> LRhiD3d11::createShaderResourceBindings()
 {
-    return makeInit<LRhiD3d11ShaderResourceBindings>(getPtrT<LRhiImplementation>());
+    return makeInit<LD3d11ShaderResourceBindings>(getPtrT<LRhiImplementation>());
 }
 
 std::shared_ptr<LRhiBuffer> LRhiD3d11::createBuffer(LRhiBuffer::Type type,
                                                     LRhiBuffer::UsageFlags usage,
                                                     uint32_t size)
 {
-    return makeInit<LRhiD3d11Buffer>(getPtrT<LRhiImplementation>(), type, usage, size);
+    return makeInit<LD3d11Buffer>(getPtrT<LRhiImplementation>(), type, usage, size);
 }
 
 std::shared_ptr<LRhiRenderBuffer> LRhiD3d11::createRenderBuffer(LRhiRenderBuffer::Type type,
@@ -226,7 +248,7 @@ std::shared_ptr<LRhiRenderBuffer> LRhiD3d11::createRenderBuffer(LRhiRenderBuffer
                                                                 bool usedWithSwapChainOnly,
                                                                 LRhiTexture::Format backingFormatHint)
 {
-    return makeInit<LRhiD3d11RenderBuffer>(getPtrT<LRhiImplementation>(), type, pixelSize,
+    return makeInit<LD3d11RenderBuffer>(getPtrT<LRhiImplementation>(), type, pixelSize,
                                            sampleCount, usedWithSwapChainOnly,
                                            backingFormatHint);
 }
@@ -236,7 +258,7 @@ std::shared_ptr<LRhiTexture> LRhiD3d11::createTexture(LRhiTexture::Format format
                                                       int depth, int arraySize,
                                                       int sampleCount, LRhiTexture::Flags flags)
 {
-    return makeInit<LRhiD3d11Texture>(getPtrT<LRhiImplementation>(), format, pixelSize,
+    return makeInit<LD3d11Texture>(getPtrT<LRhiImplementation>(), format, pixelSize,
                                       depth, arraySize, sampleCount, flags);
 }
 
@@ -247,7 +269,7 @@ std::shared_ptr<LRhiSampler> LRhiD3d11::createSampler(LRhiSampler::Filter magFil
                                                       LRhiSampler::AddressMode v,
                                                       LRhiSampler::AddressMode w)
 {
-    return makeInit<LRhiD3d11Sampler>(getPtrT<LRhiImplementation>(), magFilter, minFilter,
+    return makeInit<LD3d11Sampler>(getPtrT<LRhiImplementation>(), magFilter, minFilter,
                                       mipmapMode, u, v, w);
 }
 
@@ -255,17 +277,17 @@ std::shared_ptr<LRhiTextureRenderTarget> LRhiD3d11::createTextureRenderTarget(
         const LRhiTextureRenderTargetDescription &desc,
         LRhiTextureRenderTarget::Flags flags)
 {
-    return makeInit<LRhiD3d11TextureRenderTarget>(getPtrT<LRhiImplementation>(), desc, flags);
+    return makeInit<LD3d11TextureRenderTarget>(getPtrT<LRhiImplementation>(), desc, flags);
 }
 
 std::shared_ptr<LRhiShadingRateMap> LRhiD3d11::createShadingRateMap()
 {
-    return makeInit<LRhiD3d11ShadingRateMap>(getPtrT<LRhiImplementation>());
+    return makeInit<LD3d11ShadingRateMap>(getPtrT<LRhiImplementation>());
 }
 
 std::shared_ptr<LRhiSwapChain> LRhiD3d11::createSwapChain()
 {
-    return makeInit<LRhiD3d11SwapChain>(getPtrT<LRhiImplementation>());
+    return makeInit<LD3d11SwapChain>(getPtrT<LRhiImplementation>());
 }
 
 // ---- 帧循环 ----
@@ -276,9 +298,17 @@ LRhi::FrameOpResult LRhiD3d11::beginFrame(std::shared_ptr<LRhiSwapChain> swapCha
     if (swapChain == nullptr) {
         return LRhi::FrameOpError;
     }
-    std::shared_ptr<LRhiD3d11SwapChain> sc = std::dynamic_pointer_cast<LRhiD3d11SwapChain>(swapChain);
+    std::shared_ptr<LD3d11SwapChain> sc = std::dynamic_pointer_cast<LD3d11SwapChain>(swapChain);
     if (sc == nullptr || !sc->createOrResize()) {
         return LRhi::FrameOpError;
+    }
+    // DXGI 工厂在显示器热插拔 / 驱动重置 / 睡眠唤醒后会失效；
+    // 这里只做一次诊断告警，真正的恢复需要重建设备与交换链。
+    if (m_factory == nullptr || !m_factory->IsCurrent()) {
+        static std::atomic_bool warned{false};
+        if (!warned.exchange(true, std::memory_order_relaxed)) {
+            lWarn() << "rhi/d3d11: DXGI factory is stale; device/swapchain recreation required";
+        }
     }
     m_inFrame = true;
     return LRhi::FrameOpSuccess;
@@ -290,7 +320,7 @@ LRhi::FrameOpResult LRhiD3d11::endFrame(std::shared_ptr<LRhiSwapChain> swapChain
     if (swapChain == nullptr) {
         return LRhi::FrameOpError;
     }
-    std::shared_ptr<LRhiD3d11SwapChain> sc = std::dynamic_pointer_cast<LRhiD3d11SwapChain>(swapChain);
+    std::shared_ptr<LD3d11SwapChain> sc = std::dynamic_pointer_cast<LD3d11SwapChain>(swapChain);
     if (sc == nullptr || sc->m_swapChain == nullptr) {
         return LRhi::FrameOpError;
     }
@@ -364,7 +394,12 @@ bool LRhiD3d11::isClipDepthZeroToOne() const
 
 LMatrix4x4 LRhiD3d11::clipSpaceCorrMatrix() const
 {
-    return LMatrix4x4();
+    // Like Vulkan, but Y is already good: map Z from [-1, 1] to [0, 1].
+    // NB the ctor takes row-major values.
+    return LMatrix4x4(1.0f, 0.0f, 0.0f, 0.0f,
+                      0.0f, 1.0f, 0.0f, 0.0f,
+                      0.0f, 0.0f, 0.5f, 0.5f,
+                      0.0f, 0.0f, 0.0f, 1.0f);
 }
 
 bool LRhiD3d11::isTextureFormatSupported(LRhiTexture::Format format, LRhiTexture::Flags flags) const
@@ -467,6 +502,16 @@ void LRhiD3d11::setPipelineCacheData(const std::vector<uint8_t> &data)
     (void)data;
 }
 
+LShader LRhiD3d11::guiVertexShader()
+{
+    return LRhiD3DHelper::guiVertexShader();
+}
+
+LShader LRhiD3d11::guiFragmentShader()
+{
+    return LRhiD3DHelper::guiFragmentShader();
+}
+
 std::list<LSize<int>> LRhiD3d11::supportedShadingRates(int sampleCount) const
 {
     (void)sampleCount;
@@ -488,12 +533,127 @@ void LRhiD3d11::resourceUpdate(std::shared_ptr<LRhiCommandBuffer> cb,
         return;
     }
 
+    // ---- buffer ops ----
+    std::vector<LD3d11Buffer *> dirtyDynamicBuffers;
+    for (int i = 0; i < resourceUpdates->activeBufferOpCount; ++i) {
+        const std::shared_ptr<LRhiResourceUpdateBatch::BufferOp> &op =
+                resourceUpdates->bufferOps[size_t(i)];
+        if (op == nullptr || op->buf == nullptr) {
+            continue;
+        }
+        auto dst = std::dynamic_pointer_cast<LD3d11Buffer>(op->buf);
+        if (dst == nullptr || dst->m_buffer == nullptr) {
+            continue;
+        }
+
+        switch (op->type) {
+        case LRhiResourceUpdateBatch::BufferOp::DynamicUpdate: {
+            if (dst->m_type != LRhiBuffer::Dynamic || op->data.empty()) {
+                break;
+            }
+            if (dst->m_dynData.size() < dst->m_size) {
+                dst->m_dynData.assign(dst->m_size, 0);
+            }
+            const size_t offset = size_t(op->offset);
+            if (offset >= dst->m_dynData.size()) {
+                break;
+            }
+            const size_t n = (std::min)(size_t(op->data.size()), dst->m_dynData.size() - offset);
+            std::memcpy(dst->m_dynData.data() + offset, op->data.data(), n);
+            if (!dst->m_dynDirty) {
+                dst->m_dynDirty = true;
+                dirtyDynamicBuffers.push_back(dst.get());
+            }
+            break;
+        }
+        case LRhiResourceUpdateBatch::BufferOp::StaticUpload: {
+            if (op->data.empty()) {
+                break;
+            }
+            D3D11_BOX box{};
+            box.left = op->offset;
+            box.top = box.front = 0;
+            box.right = op->offset + uint32_t(op->data.size());
+            box.bottom = box.back = 1;
+            m_context->UpdateSubresource(dst->m_buffer.Get(), 0, &box,
+                                         op->data.data(), 0, 0);
+            break;
+        }
+        case LRhiResourceUpdateBatch::BufferOp::Read: {
+            std::shared_ptr<LRhiReadbackResult> result = op->result;
+            if (result == nullptr) {
+                break;
+            }
+            const uint32_t readSize = op->readSize != 0
+                    ? op->readSize
+                    : (dst->m_size > op->offset ? dst->m_size - op->offset : 0);
+            result->m_data.resize(readSize);
+            if (dst->m_type == LRhiBuffer::Dynamic) {
+                if (op->offset < dst->m_dynData.size()) {
+                    const size_t n = (std::min)(size_t(readSize),
+                                                dst->m_dynData.size() - size_t(op->offset));
+                    std::memcpy(result->m_data.data(), dst->m_dynData.data() + op->offset, n);
+                }
+                if (result->m_completed) {
+                    result->m_completed();
+                }
+            } else {
+                D3D11_BUFFER_DESC stagingDesc{};
+                stagingDesc.ByteWidth = std::max<uint32_t>(1, readSize);
+                stagingDesc.Usage = D3D11_USAGE_STAGING;
+                stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                LD3D11ComPtr<ID3D11Buffer> staging;
+                if (FAILED(m_device->CreateBuffer(&stagingDesc, nullptr,
+                                                  staging.GetAddressOf()))) {
+                    lWarn() << "rhi/d3d11: buffer readback staging creation failed";
+                    break;
+                }
+                D3D11_BOX box{};
+                box.left = op->offset;
+                box.top = box.front = 0;
+                box.right = op->offset + readSize;
+                box.bottom = box.back = 1;
+                m_context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0,
+                                                 dst->m_buffer.Get(), 0, &box);
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                if (SUCCEEDED(m_context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+                    std::memcpy(result->m_data.data(), mapped.pData, readSize);
+                    m_context->Unmap(staging.Get(), 0);
+                } else {
+                    lWarn() << "rhi/d3d11: buffer readback map failed";
+                }
+                if (result->m_completed) {
+                    result->m_completed();
+                }
+            }
+            break;
+        }
+        }
+    }
+
+    // WRITE_DISCARD invalidates the whole allocation, so upload the merged
+    // CPU mirror in one go instead of applying partial ranges.
+    for (LD3d11Buffer *buf : dirtyDynamicBuffers) {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(m_context->Map(buf->m_buffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            lWarn() << "rhi/d3d11: dynamic buffer map failed";
+            buf->m_dynDirty = false;
+            continue;
+        }
+        const size_t n = (std::min)(size_t(buf->m_size), buf->m_dynData.size());
+        if (n > 0) {
+            std::memcpy(mapped.pData, buf->m_dynData.data(), n);
+        }
+        m_context->Unmap(buf->m_buffer.Get(), 0);
+        buf->m_dynDirty = false;
+    }
+
     for (const std::shared_ptr<LRhiResourceUpdateBatch::TextureOp> &op : resourceUpdates->textureOps) {
         if (op == nullptr) {
             continue;
         }
         if (op->type == LRhiResourceUpdateBatch::TextureOp::Read) {
-            auto src = std::dynamic_pointer_cast<LRhiD3d11Texture>(op->rb.m_texture);
+            auto src = std::dynamic_pointer_cast<LD3d11Texture>(op->rb.m_texture);
             if (src == nullptr || src->m_texture == nullptr || op->result == nullptr) {
                 continue;
             }
@@ -566,33 +726,78 @@ void LRhiD3d11::resourceUpdate(std::shared_ptr<LRhiCommandBuffer> cb,
         if (op->type != LRhiResourceUpdateBatch::TextureOp::Upload) {
             continue;
         }
-        auto dst = std::dynamic_pointer_cast<LRhiD3d11Texture>(op->dst);
+        auto dst = std::dynamic_pointer_cast<LD3d11Texture>(op->dst);
         if (dst == nullptr || dst->m_texture == nullptr) {
             continue;
         }
         D3D11_TEXTURE2D_DESC texDesc{};
         dst->m_texture->GetDesc(&texDesc);
+        const uint32_t bpp = lD3d11BytesPerPixel(texDesc.Format);
         for (int layer = 0; layer < int(op->subresDesc.size()); ++layer) {
             for (int level = 0; level < LRhi::MAX_MIP_LEVELS; ++level) {
                 for (const LRhiTextureSubresourceUploadDescription &sub : op->subresDesc[layer][level]) {
-                    if (sub.m_data.empty()) {
+                    // 像素来源：优先 m_data；未提供时使用 m_image（合成器走 LImage 路径）
+                    const uint8_t *srcData = nullptr;
+                    size_t srcBytes = 0;
+                    uint32_t srcStride = 0;
+                    if (!sub.m_data.empty()) {
+                        srcData = sub.m_data.data();
+                        srcBytes = sub.m_data.size();
+                        srcStride = sub.m_dataStride;
+                    } else if (sub.m_image != nullptr) {
+                        const std::shared_ptr<LImage> &img = sub.m_image;
+                        if (img->bits() == nullptr || img->width() <= 0 || img->height() <= 0
+                                || img->bytesPerLine() <= 0) {
+                            continue;
+                        }
+                        srcData = img->bits();
+                        srcBytes = img->sizeInBytes();
+                        srcStride = uint32_t(img->bytesPerLine());
+                    } else {
                         continue;
                     }
+                    if (srcData == nullptr || srcBytes == 0) {
+                        continue;
+                    }
+
                     const UINT mipW = (std::max)(1u, texDesc.Width >> level);
                     const UINT mipH = (std::max)(1u, texDesc.Height >> level);
-                    const UINT w = UINT(sub.m_sourceSize.m_x > 0 ? sub.m_sourceSize.m_x : mipW);
-                    const UINT h = UINT(sub.m_sourceSize.m_y > 0 ? sub.m_sourceSize.m_y : mipH);
+                    const UINT boxLeft = UINT((std::max)(0, sub.m_destinationTopLeft.m_x));
+                    const UINT boxTop = UINT((std::max)(0, sub.m_destinationTopLeft.m_y));
+                    if (boxLeft >= mipW || boxTop >= mipH) {
+                        continue;
+                    }
+                    UINT w = sub.m_sourceSize.m_x > 0
+                            ? UINT(sub.m_sourceSize.m_x) : (mipW - boxLeft);
+                    UINT h = sub.m_sourceSize.m_y > 0
+                            ? UINT(sub.m_sourceSize.m_y) : (mipH - boxTop);
+                    w = (std::min)(w, mipW - boxLeft);
+                    h = (std::min)(h, mipH - boxTop);
+                    if (w == 0 || h == 0) {
+                        continue;
+                    }
+                    const UINT rowBytes = w * bpp;
+                    if (srcStride == 0) {
+                        // 无显式 stride 时按源区域宽度紧凑排布
+                        srcStride = rowBytes;
+                    }
+                    const size_t srcBaseX = size_t((std::max)(0, sub.m_sourceTopLeft.m_x)) * bpp;
+                    const size_t srcBaseY = size_t((std::max)(0, sub.m_sourceTopLeft.m_y));
+                    const size_t srcOffset = srcBaseY * size_t(srcStride) + srcBaseX;
+                    if (srcOffset >= srcBytes) {
+                        continue;
+                    }
                     D3D11_BOX box{};
-                    box.left = UINT(sub.m_destinationTopLeft.m_x);
-                    box.top = UINT(sub.m_destinationTopLeft.m_y);
+                    box.left = boxLeft;
+                    box.top = boxTop;
                     box.front = 0;
-                    box.right = box.left + w;
-                    box.bottom = box.top + h;
+                    box.right = boxLeft + w;
+                    box.bottom = boxTop + h;
                     box.back = 1;
                     m_context->UpdateSubresource(
                                 dst->m_texture.Get(),
                                 D3D11CalcSubresource(UINT(level), UINT(layer), texDesc.MipLevels),
-                                &box, sub.m_data.data(), sub.m_dataStride, 0);
+                                &box, srcData + srcOffset, srcStride, 0);
                 }
             }
         }
@@ -617,13 +822,13 @@ void LRhiD3d11::beginPass(std::shared_ptr<LRhiCommandBuffer> cb, std::shared_ptr
     LD3D11ComPtr<ID3D11DepthStencilView> dsv;
     const LSize<int> size = rt->pixelSize();
 
-    if (auto scrt = std::dynamic_pointer_cast<LRhiD3d11SwapChainRenderTarget>(rt)) {
-        if (auto sc = std::dynamic_pointer_cast<LRhiD3d11SwapChain>(scrt->swapChain())) {
+    if (auto scrt = std::dynamic_pointer_cast<LD3d11SwapChainRenderTarget>(rt)) {
+        if (auto sc = std::dynamic_pointer_cast<LD3d11SwapChain>(scrt->swapChain())) {
             sc->ensureBackBufferViews();
             rtv = sc->m_rtv;
             dsv = sc->m_dsv;
         }
-    } else if (auto trt = std::dynamic_pointer_cast<LRhiD3d11TextureRenderTarget>(rt)) {
+    } else if (auto trt = std::dynamic_pointer_cast<LD3d11TextureRenderTarget>(rt)) {
         trt->buildViews();
         if (!trt->m_rtvs.empty()) {
             rtv = trt->m_rtvs.front();
@@ -651,17 +856,17 @@ void LRhiD3d11::beginPass(std::shared_ptr<LRhiCommandBuffer> cb, std::shared_ptr
     D3D11_VIEWPORT vp{};
     vp.TopLeftX = 0.0f;
     vp.TopLeftY = 0.0f;
-    vp.Width = float(std::max(1, size.m_x));
-    vp.Height = float(std::max(1, size.m_y));
+    vp.Width = float(std::max<int>(1, size.m_x));
+    vp.Height = float(std::max<int>(1, size.m_y));
     vp.MinDepth = 0.0f;
     vp.MaxDepth = 1.0f;
     m_context->RSSetViewports(1, &vp);
 
-    if (auto d3dcb = std::dynamic_pointer_cast<LRhiD3d11CommandBuffer>(cb)) {
+    if (auto d3dcb = std::dynamic_pointer_cast<LD3d11CommandBuffer>(cb)) {
         d3dcb->m_inPass = true;
         d3dcb->m_currentTarget = rt;
         d3dcb->m_usingSwapChainPass =
-                std::dynamic_pointer_cast<LRhiD3d11SwapChainRenderTarget>(rt) != nullptr;
+                std::dynamic_pointer_cast<LD3d11SwapChainRenderTarget>(rt) != nullptr;
     }
 }
 
@@ -675,7 +880,7 @@ void LRhiD3d11::endPass(std::shared_ptr<LRhiCommandBuffer> cb,
         ID3D11RenderTargetView *nullRtv[1] = { nullptr };
         m_context->OMSetRenderTargets(1, nullRtv, nullptr);
     }
-    if (auto d3dcb = std::dynamic_pointer_cast<LRhiD3d11CommandBuffer>(cb)) {
+    if (auto d3dcb = std::dynamic_pointer_cast<LD3d11CommandBuffer>(cb)) {
         d3dcb->m_inPass = false;
         d3dcb->m_currentTarget.reset();
     }
@@ -685,8 +890,8 @@ void LRhiD3d11::setGraphicsPipeline(std::shared_ptr<LRhiCommandBuffer> cb,
                                     std::shared_ptr<LRhiGraphicsPipeline> ps)
 {
     (void)cb;
-    std::shared_ptr<LRhiD3d11GraphicsPipeline> p =
-            std::dynamic_pointer_cast<LRhiD3d11GraphicsPipeline>(ps);
+    std::shared_ptr<LD3d11GraphicsPipeline> p =
+            std::dynamic_pointer_cast<LD3d11GraphicsPipeline>(ps);
     if (p == nullptr || m_context == nullptr) {
         return;
     }
@@ -710,7 +915,11 @@ void LRhiD3d11::setShaderResources(std::shared_ptr<LRhiCommandBuffer> cb,
     (void)cb;
     (void)dynamicOffsetCount;
     (void)dynamicOffsets;
-    auto b = std::dynamic_pointer_cast<LRhiD3d11ShaderResourceBindings>(srb);
+    // QRhi compatibility: a null srb means "use the current pipeline's srb".
+    if (srb == nullptr && m_currentGraphicsPipeline != nullptr) {
+        srb = m_currentGraphicsPipeline->m_shaderResourceBindings;
+    }
+    auto b = std::dynamic_pointer_cast<LD3d11ShaderResourceBindings>(srb);
     if (b == nullptr || m_context == nullptr) {
         return;
     }
@@ -745,7 +954,7 @@ void LRhiD3d11::setVertexInput(std::shared_ptr<LRhiCommandBuffer> cb,
     std::vector<UINT> strides;
     std::vector<UINT> offsets;
     for (int i = 0; i < bindingCount; ++i) {
-        auto b = std::dynamic_pointer_cast<LRhiD3d11Buffer>(bindings[i].first);
+        auto b = std::dynamic_pointer_cast<LD3d11Buffer>(bindings[i].first);
         buffers.push_back(b != nullptr ? b->m_buffer.Get() : nullptr);
         uint32_t stride = 0;
         const int slot = startBinding + i;
@@ -760,7 +969,7 @@ void LRhiD3d11::setVertexInput(std::shared_ptr<LRhiCommandBuffer> cb,
         m_context->IASetVertexBuffers(UINT(startBinding), UINT(buffers.size()),
                                       buffers.data(), strides.data(), offsets.data());
     }
-    if (auto ib = std::dynamic_pointer_cast<LRhiD3d11Buffer>(indexBuf)) {
+    if (auto ib = std::dynamic_pointer_cast<LD3d11Buffer>(indexBuf)) {
         m_context->IASetIndexBuffer(ib->m_buffer.Get(),
                                     indexFormat == LRhiCommandBuffer::IndexUInt32
                                             ? DXGI_FORMAT_R32_UINT
@@ -778,8 +987,8 @@ void LRhiD3d11::setViewport(std::shared_ptr<LRhiCommandBuffer> cb, const LRhiVie
     D3D11_VIEWPORT vp{};
     vp.TopLeftX = float(viewport.m_rect.m_x);
     vp.TopLeftY = float(viewport.m_rect.m_y);
-    vp.Width = float(std::max(1.0, viewport.m_rect.m_width));
-    vp.Height = float(std::max(1.0, viewport.m_rect.m_height));
+    vp.Width = float(std::max<double>(1.0, viewport.m_rect.m_width));
+    vp.Height = float(std::max<double>(1.0, viewport.m_rect.m_height));
     vp.MinDepth = float(viewport.m_minDepth);
     vp.MaxDepth = float(viewport.m_maxDepth);
     m_context->RSSetViewports(1, &vp);
@@ -794,8 +1003,8 @@ void LRhiD3d11::setScissor(std::shared_ptr<LRhiCommandBuffer> cb, const LRhiScis
     D3D11_RECT r{};
     r.left = LONG(scissor.m_x);
     r.top = LONG(scissor.m_y);
-    r.right = LONG(scissor.m_x + std::max(0, scissor.m_width));
-    r.bottom = LONG(scissor.m_y + std::max(0, scissor.m_height));
+    r.right = LONG(scissor.m_x + std::max<int>(0, scissor.m_width));
+    r.bottom = LONG(scissor.m_y + std::max<int>(0, scissor.m_height));
     m_context->RSSetScissorRects(1, &r);
 }
 
@@ -880,7 +1089,7 @@ void LRhiD3d11::setComputePipeline(std::shared_ptr<LRhiCommandBuffer> cb,
                                    std::shared_ptr<LRhiComputePipeline> ps)
 {
     (void)cb;
-    auto p = std::dynamic_pointer_cast<LRhiD3d11ComputePipeline>(ps);
+    auto p = std::dynamic_pointer_cast<LD3d11ComputePipeline>(ps);
     if (p != nullptr && m_context != nullptr) {
         m_context->CSSetShader(p->m_cs.Get(), nullptr, 0);
     }
@@ -915,10 +1124,9 @@ double LRhiD3d11::lastCompletedGpuTime(std::shared_ptr<LRhiCommandBuffer> cb)
 // ---------------------------------------------------------------------------
 namespace {
 
-LRhiD3d11 *lImpl(const std::weak_ptr<LRhiImplementation> &w)
+inline std::shared_ptr<LRhiD3d11> lImpl(const std::weak_ptr<LRhiImplementation> &w)
 {
-    std::shared_ptr<LRhiImplementation> p = w.lock();
-    return p != nullptr ? dynamic_cast<LRhiD3d11 *>(p.get()) : nullptr;
+    return std::dynamic_pointer_cast<LRhiD3d11>(w.lock());
 }
 
 DXGI_FORMAT lSrgbFormat(DXGI_FORMAT f)
@@ -1020,43 +1228,23 @@ D3D11_COMPARISON_FUNC lCompare(LRhiGraphicsPipeline::CompareOp op)
     default:                                    return D3D11_COMPARISON_ALWAYS;
     }
 }
-
-/** 从 LShader 里取一份可用的字节码（优先标准变体） */
-bool lPickShaderCode(const LShader &shader, std::vector<uint8_t> *out)
-{
-    if (shader.m_shaders.empty()) {
-        return false;
-    }
-    LShaderKey key{};
-    key.m_variant = LShader::StandardShader;
-    auto exact = shader.m_shaders.find(key);
-    const auto &picked = exact != shader.m_shaders.end() ? exact : shader.m_shaders.begin();
-    if (picked->second == nullptr || picked->second->m_shader.empty()) {
-        return false;
-    }
-    if (out != nullptr) {
-        *out = picked->second->m_shader;
-    }
-    return true;
-}
-
 } // namespace
 
 // ---- Buffer ----
-LRhiD3d11Buffer::LRhiD3d11Buffer(std::shared_ptr<LRhiImplementation> rhi,
+LD3d11Buffer::LD3d11Buffer(std::shared_ptr<LRhiImplementation> rhi,
                                  Type type, UsageFlags usage, uint32_t size)
     : LRhiBuffer(rhi, type, usage, size)
 {
 }
 
-LRhiD3d11Buffer::~LRhiD3d11Buffer()
+LD3d11Buffer::~LD3d11Buffer()
 {
     destroyBuffer();
 }
 
-void LRhiD3d11Buffer::destroyBuffer()
+void LD3d11Buffer::destroyBuffer()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (m_mapped != nullptr && m_buffer != nullptr && impl != nullptr && impl->context() != nullptr) {
         impl->context()->Unmap(m_buffer.Get(), 0);
         m_mapped = nullptr;
@@ -1064,16 +1252,17 @@ void LRhiD3d11Buffer::destroyBuffer()
     m_buffer.Reset();
 }
 
-bool LRhiD3d11Buffer::create()
+bool LD3d11Buffer::create()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl == nullptr || impl->device() == nullptr || m_size == 0) {
         return false;
     }
     destroyBuffer();
 
     D3D11_BUFFER_DESC desc{};
-    desc.ByteWidth = m_size;
+    const uint32_t nonZeroSize = m_size <= 0 ? 256 : m_size;
+    desc.ByteWidth = LRhiD3DHelper::aligned(nonZeroSize, m_usage.testFlag(LRhiBufferUsage::Uniform) ? 256u : 4u);
     if (m_usage & LRhiBufferUsage::Vertex) {
         desc.BindFlags |= D3D11_BIND_VERTEX_BUFFER;
     }
@@ -1099,14 +1288,18 @@ bool LRhiD3d11Buffer::create()
 
     const HRESULT hr = impl->device()->CreateBuffer(&desc, nullptr, m_buffer.GetAddressOf());
     if (FAILED(hr)) {
-        lWarn() << "rhi/d3d11: CreateBuffer failed, size =" << int(m_size)
+        lWarn() << "rhi/d3d11: CreateBuffer failed, size =" << int(desc.ByteWidth)
                 << "hr =" << int(hr);
         return false;
+    }
+    if (m_type == Dynamic) {
+        m_dynData.assign(m_size, 0);
+        m_dynDirty = false;
     }
     return true;
 }
 
-LRhiBuffer::NativeBuffer LRhiD3d11Buffer::nativeBuffer()
+LRhiBuffer::NativeBuffer LD3d11Buffer::nativeBuffer()
 {
     NativeBuffer nb{};
     nb.objects[0] = m_buffer.Get();
@@ -1116,9 +1309,9 @@ LRhiBuffer::NativeBuffer LRhiD3d11Buffer::nativeBuffer()
     return nb;
 }
 
-char *LRhiD3d11Buffer::beginFullDynamicBufferUpdateForCurrentFrame()
+char *LD3d11Buffer::beginFullDynamicBufferUpdateForCurrentFrame()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl == nullptr || impl->context() == nullptr || m_buffer == nullptr) {
         return nullptr;
     }
@@ -1133,9 +1326,9 @@ char *LRhiD3d11Buffer::beginFullDynamicBufferUpdateForCurrentFrame()
     return m_mapped;
 }
 
-void LRhiD3d11Buffer::endFullDynamicBufferUpdateForCurrentFrame()
+void LD3d11Buffer::endFullDynamicBufferUpdateForCurrentFrame()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (m_mapped != nullptr && m_buffer != nullptr && impl != nullptr && impl->context() != nullptr) {
         impl->context()->Unmap(m_buffer.Get(), 0);
     }
@@ -1143,7 +1336,7 @@ void LRhiD3d11Buffer::endFullDynamicBufferUpdateForCurrentFrame()
     m_mappedThisFrame = false;
 }
 
-void LRhiD3d11Buffer::fullDynamicBufferUpdateForCurrentFrame(const void *data, uint32_t size)
+void LD3d11Buffer::fullDynamicBufferUpdateForCurrentFrame(const void *data, uint32_t size)
 {
     if (data == nullptr) {
         return;
@@ -1158,19 +1351,19 @@ void LRhiD3d11Buffer::fullDynamicBufferUpdateForCurrentFrame(const void *data, u
 }
 
 // ---- Texture ----
-LRhiD3d11Texture::LRhiD3d11Texture(std::shared_ptr<LRhiImplementation> rhi, Format format,
+LD3d11Texture::LD3d11Texture(std::shared_ptr<LRhiImplementation> rhi, Format format,
                                    const LSize<int> &pixelSize, int depth, int arraySize,
                                    int sampleCount, Flags flags)
     : LRhiTexture(rhi, format, pixelSize, depth, arraySize, sampleCount, flags)
 {
 }
 
-LRhiD3d11Texture::~LRhiD3d11Texture()
+LD3d11Texture::~LD3d11Texture()
 {
     destroyTexture();
 }
 
-void LRhiD3d11Texture::destroyTexture()
+void LD3d11Texture::destroyTexture()
 {
     m_srv.Reset();
     m_rtv.Reset();
@@ -1178,9 +1371,9 @@ void LRhiD3d11Texture::destroyTexture()
     m_texture.Reset();
 }
 
-bool LRhiD3d11Texture::create()
+bool LD3d11Texture::create()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl == nullptr || impl->device() == nullptr) {
         return false;
     }
@@ -1196,12 +1389,12 @@ bool LRhiD3d11Texture::create()
     }
 
     D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = UINT(std::max(1, m_pixelSize.m_x));
-    desc.Height = UINT(std::max(1, m_pixelSize.m_y));
+    desc.Width = UINT(std::max<int>(1, m_pixelSize.m_x));
+    desc.Height = UINT(std::max<int>(1, m_pixelSize.m_y));
     desc.MipLevels = (m_flags & LRhiTextureFlag::MipMapped) ? 0 : 1;
-    desc.ArraySize = UINT(std::max(1, m_arraySize));
+    desc.ArraySize = UINT(std::max<int>(1, m_arraySize));
     desc.Format = format;
-    desc.SampleDesc.Count = UINT(std::max(1, m_sampleCount));
+    desc.SampleDesc.Count = UINT(std::max<int>(1, m_sampleCount));
     desc.SampleDesc.Quality = 0;
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -1237,10 +1430,11 @@ bool LRhiD3d11Texture::create()
             lWarn() << "rhi/d3d11: CreateRenderTargetView failed";
         }
     }
+    ++m_resourceVersion;
     return true;
 }
 
-LRhiTexture::NativeTexture LRhiD3d11Texture::nativeTexture()
+LRhiTexture::NativeTexture LD3d11Texture::nativeTexture()
 {
     NativeTexture nt{};
     nt.object = reinterpret_cast<uint64_t>(m_texture.Get());
@@ -1248,7 +1442,7 @@ LRhiTexture::NativeTexture LRhiD3d11Texture::nativeTexture()
     return nt;
 }
 
-bool LRhiD3d11Texture::createFrom(NativeTexture src)
+bool LD3d11Texture::createFrom(NativeTexture src)
 {
     if (src.object == 0) {
         return false;
@@ -1266,7 +1460,7 @@ bool LRhiD3d11Texture::createFrom(NativeTexture src)
     m_arraySize = int(desc.ArraySize);
     m_sampleCount = int(desc.SampleDesc.Count);
 
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl != nullptr && impl->device() != nullptr) {
         const bool isDepth = m_format == D16 || m_format == D24 || m_format == D24S8
                 || m_format == D32F || m_format == D32FS8;
@@ -1279,26 +1473,26 @@ bool LRhiD3d11Texture::createFrom(NativeTexture src)
 }
 
 // ---- Sampler ----
-LRhiD3d11Sampler::LRhiD3d11Sampler(std::shared_ptr<LRhiImplementation> rhi,
+LD3d11Sampler::LD3d11Sampler(std::shared_ptr<LRhiImplementation> rhi,
                                    Filter magFilter, Filter minFilter, Filter mipmapMode,
                                    AddressMode u, AddressMode v, AddressMode w)
     : LRhiSampler(rhi, magFilter, minFilter, mipmapMode, u, v, w)
 {
 }
 
-LRhiD3d11Sampler::~LRhiD3d11Sampler()
+LD3d11Sampler::~LD3d11Sampler()
 {
     destroySampler();
 }
 
-void LRhiD3d11Sampler::destroySampler()
+void LD3d11Sampler::destroySampler()
 {
     m_sampler.Reset();
 }
 
-bool LRhiD3d11Sampler::create()
+bool LD3d11Sampler::create()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl == nullptr || impl->device() == nullptr) {
         return false;
     }
@@ -1321,7 +1515,7 @@ bool LRhiD3d11Sampler::create()
 }
 
 // ---- RenderBuffer ----
-LRhiD3d11RenderBuffer::LRhiD3d11RenderBuffer(std::shared_ptr<LRhiImplementation> rhi, Type type,
+LD3d11RenderBuffer::LD3d11RenderBuffer(std::shared_ptr<LRhiImplementation> rhi, Type type,
                                              const LSize<int> &pixelSize, int sampleCount,
                                              bool usedWithSwapChainOnly,
                                              LRhiTexture::Format backingFormatHint)
@@ -1329,19 +1523,19 @@ LRhiD3d11RenderBuffer::LRhiD3d11RenderBuffer(std::shared_ptr<LRhiImplementation>
 {
 }
 
-LRhiD3d11RenderBuffer::~LRhiD3d11RenderBuffer()
+LD3d11RenderBuffer::~LD3d11RenderBuffer()
 {
     destroyRenderBuffer();
 }
 
-void LRhiD3d11RenderBuffer::destroyRenderBuffer()
+void LD3d11RenderBuffer::destroyRenderBuffer()
 {
     m_rtv.Reset();
     m_dsv.Reset();
     m_texture.Reset();
 }
 
-LRhiTexture::Format LRhiD3d11RenderBuffer::backingFormat() const
+LRhiTexture::Format LD3d11RenderBuffer::backingFormat() const
 {
     if (m_type == DepthStencil) {
         return LRhiTexture::D24S8;
@@ -1349,20 +1543,20 @@ LRhiTexture::Format LRhiD3d11RenderBuffer::backingFormat() const
     return LRhiTexture::BGRA8;
 }
 
-bool LRhiD3d11RenderBuffer::create()
+bool LD3d11RenderBuffer::create()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl == nullptr || impl->device() == nullptr) {
         return false;
     }
     destroyRenderBuffer();
 
     D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = UINT(std::max(1, m_pixelSize.m_x));
-    desc.Height = UINT(std::max(1, m_pixelSize.m_y));
+    desc.Width = UINT(std::max<int>(1, m_pixelSize.m_x));
+    desc.Height = UINT(std::max<int>(1, m_pixelSize.m_y));
     desc.MipLevels = 1;
     desc.ArraySize = 1;
-    desc.SampleDesc.Count = UINT(std::max(1, m_sampleCount));
+    desc.SampleDesc.Count = UINT(std::max<int>(1, m_sampleCount));
     desc.Usage = D3D11_USAGE_DEFAULT;
 
     if (m_type == DepthStencil) {
@@ -1389,15 +1583,15 @@ bool LRhiD3d11RenderBuffer::create()
 }
 
 // ---- RenderPassDescriptor ----
-LRhiD3d11RenderPassDescriptor::LRhiD3d11RenderPassDescriptor(std::shared_ptr<LRhiImplementation> rhi)
+LD3d11RenderPassDescriptor::LD3d11RenderPassDescriptor(std::shared_ptr<LRhiImplementation> rhi)
     : LRhiRenderPassDescriptor(rhi)
 {
 }
 
-bool LRhiD3d11RenderPassDescriptor::isCompatible(
+bool LD3d11RenderPassDescriptor::isCompatible(
         const std::shared_ptr<LRhiRenderPassDescriptor> other) const
 {
-    auto o = std::dynamic_pointer_cast<LRhiD3d11RenderPassDescriptor>(other);
+    auto o = std::dynamic_pointer_cast<LD3d11RenderPassDescriptor>(other);
     if (o == nullptr) {
         return false;
     }
@@ -1407,16 +1601,16 @@ bool LRhiD3d11RenderPassDescriptor::isCompatible(
 }
 
 std::shared_ptr<LRhiRenderPassDescriptor>
-LRhiD3d11RenderPassDescriptor::newCompatibleRenderPassDescriptor() const
+LD3d11RenderPassDescriptor::newCompatibleRenderPassDescriptor() const
 {
-    auto p = makeInit<LRhiD3d11RenderPassDescriptor>(m_rhi.lock());
+    auto p = makeInit<LD3d11RenderPassDescriptor>(m_rhi.lock());
     p->m_colorFormats = m_colorFormats;
     p->m_depthFormat = m_depthFormat;
     p->m_sampleCount = m_sampleCount;
     return p;
 }
 
-std::vector<uint32_t> LRhiD3d11RenderPassDescriptor::serializedFormat() const
+std::vector<uint32_t> LD3d11RenderPassDescriptor::serializedFormat() const
 {
     std::vector<uint32_t> out;
     out.reserve(m_colorFormats.size() + 1);
@@ -1429,7 +1623,7 @@ std::vector<uint32_t> LRhiD3d11RenderPassDescriptor::serializedFormat() const
 }
 
 // ---- TextureRenderTarget ----
-LRhiD3d11TextureRenderTarget::LRhiD3d11TextureRenderTarget(
+LD3d11TextureRenderTarget::LD3d11TextureRenderTarget(
         std::shared_ptr<LRhiImplementation> rhi,
         const LRhiTextureRenderTargetDescription &desc,
         Flags flags)
@@ -1437,9 +1631,9 @@ LRhiD3d11TextureRenderTarget::LRhiD3d11TextureRenderTarget(
 {
 }
 
-bool LRhiD3d11TextureRenderTarget::buildViews()
+bool LD3d11TextureRenderTarget::buildViews()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl == nullptr || impl->device() == nullptr) {
         return false;
     }
@@ -1448,7 +1642,7 @@ bool LRhiD3d11TextureRenderTarget::buildViews()
 
     for (const LRhiColorAttachment &att : m_desc.m_colorAttachments) {
         if (att.m_texture != nullptr) {
-            auto tex = std::dynamic_pointer_cast<LRhiD3d11Texture>(att.m_texture);
+            auto tex = std::dynamic_pointer_cast<LD3d11Texture>(att.m_texture);
             if (tex == nullptr || tex->m_texture == nullptr) {
                 continue;
             }
@@ -1457,7 +1651,7 @@ bool LRhiD3d11TextureRenderTarget::buildViews()
             m_rtvs.push_back(rtv);
             m_pixelSize = tex->m_pixelSize;
         } else if (att.m_renderBuffer != nullptr) {
-            auto rb = std::dynamic_pointer_cast<LRhiD3d11RenderBuffer>(att.m_renderBuffer);
+            auto rb = std::dynamic_pointer_cast<LD3d11RenderBuffer>(att.m_renderBuffer);
             if (rb != nullptr && rb->m_rtv != nullptr) {
                 m_rtvs.push_back(rb->m_rtv);
                 m_pixelSize = rb->m_pixelSize;
@@ -1466,13 +1660,13 @@ bool LRhiD3d11TextureRenderTarget::buildViews()
     }
 
     if (m_desc.m_depthTexture != nullptr) {
-        auto tex = std::dynamic_pointer_cast<LRhiD3d11Texture>(m_desc.m_depthTexture);
+        auto tex = std::dynamic_pointer_cast<LD3d11Texture>(m_desc.m_depthTexture);
         if (tex != nullptr && tex->m_texture != nullptr) {
             impl->device()->CreateDepthStencilView(tex->m_texture.Get(), nullptr,
                                                    m_dsv.GetAddressOf());
         }
     } else if (m_desc.m_depthStencilBuffer != nullptr) {
-        auto rb = std::dynamic_pointer_cast<LRhiD3d11RenderBuffer>(m_desc.m_depthStencilBuffer);
+        auto rb = std::dynamic_pointer_cast<LD3d11RenderBuffer>(m_desc.m_depthStencilBuffer);
         if (rb != nullptr) {
             m_dsv = rb->m_dsv;
         }
@@ -1480,15 +1674,15 @@ bool LRhiD3d11TextureRenderTarget::buildViews()
     return !m_rtvs.empty();
 }
 
-bool LRhiD3d11TextureRenderTarget::create()
+bool LD3d11TextureRenderTarget::create()
 {
     return buildViews();
 }
 
 std::shared_ptr<LRhiRenderPassDescriptor>
-LRhiD3d11TextureRenderTarget::newCompatibleRenderPassDescriptor()
+LD3d11TextureRenderTarget::newCompatibleRenderPassDescriptor()
 {
-    auto p = makeInit<LRhiD3d11RenderPassDescriptor>(m_rhi.lock());
+    auto p = makeInit<LD3d11RenderPassDescriptor>(m_rhi.lock());
     for (const LRhiColorAttachment &att : m_desc.m_colorAttachments) {
         if (att.m_texture != nullptr) {
             p->m_colorFormats.push_back(att.m_texture->m_format);
@@ -1505,35 +1699,35 @@ LRhiD3d11TextureRenderTarget::newCompatibleRenderPassDescriptor()
     return p;
 }
 
-void LRhiD3d11TextureRenderTarget::destroyRenderTarget()
+void LD3d11TextureRenderTarget::destroyRenderTarget()
 {
     m_rtvs.clear();
     m_dsv.Reset();
 }
 
 // ---- SwapChain ----
-LRhiD3d11SwapChainRenderTarget::LRhiD3d11SwapChainRenderTarget(
+LD3d11SwapChainRenderTarget::LD3d11SwapChainRenderTarget(
         std::shared_ptr<LRhiImplementation> rhi,
         std::shared_ptr<LRhiSwapChain> swapchain)
     : LRhiSwapChainRenderTarget(rhi, std::move(swapchain))
 {
 }
 
-LSize<int> LRhiD3d11SwapChainRenderTarget::pixelSize() const
+LSize<int> LD3d11SwapChainRenderTarget::pixelSize() const
 {
-    auto sc = std::dynamic_pointer_cast<LRhiD3d11SwapChain>(m_swapchain);
+    auto sc = std::dynamic_pointer_cast<LD3d11SwapChain>(m_swapchain);
     return sc != nullptr ? sc->m_pixelSize : LSize<int>(1, 1);
 }
 
-int LRhiD3d11SwapChainRenderTarget::sampleCount() const
+int LD3d11SwapChainRenderTarget::sampleCount() const
 {
     return 1;
 }
 
-LRhiD3d11SwapChain::LRhiD3d11SwapChain(std::shared_ptr<LRhiImplementation> rhi)
+LD3d11SwapChain::LD3d11SwapChain(std::shared_ptr<LRhiImplementation> rhi)
     : LRhiSwapChain(rhi)
 {
-    m_passDesc = makeInit<LRhiD3d11RenderPassDescriptor>(m_rhi.lock());
+    m_passDesc = makeInit<LD3d11RenderPassDescriptor>(m_rhi.lock());
     if (m_passDesc != nullptr) {
         m_passDesc->m_colorFormats = { LRhiTexture::BGRA8 };
         m_passDesc->m_depthFormat = LRhiTexture::D24S8;
@@ -1542,25 +1736,26 @@ LRhiD3d11SwapChain::LRhiD3d11SwapChain(std::shared_ptr<LRhiImplementation> rhi)
     }
 }
 
-LRhiD3d11SwapChain::~LRhiD3d11SwapChain()
+LD3d11SwapChain::~LD3d11SwapChain()
 {
     destroySwapChain();
 }
 
-std::shared_ptr<LRhiCommandBuffer> LRhiD3d11SwapChain::currentFrameCommandBuffer()
+std::shared_ptr<LRhiCommandBuffer> LD3d11SwapChain::currentFrameCommandBuffer()
 {
     return m_cb;
 }
 
-std::shared_ptr<LRhiRenderTarget> LRhiD3d11SwapChain::currentFrameRenderTarget()
+std::shared_ptr<LRhiRenderTarget> LD3d11SwapChain::currentFrameRenderTarget()
 {
     return m_rt;
 }
 
-LSize<int> LRhiD3d11SwapChain::surfacePixelSize()
+LSize<int> LD3d11SwapChain::surfacePixelSize()
 {
-    if (m_window != nullptr) {
-        const WId id = m_window->winId();
+    std::shared_ptr<LWindow> w = m_window.lock();
+    if (w != nullptr) {
+        const WId id = w->winId();
         if (id != 0) {
             RECT rc{};
             if (GetClientRect(reinterpret_cast<HWND>(static_cast<uintptr_t>(id)), &rc)) {
@@ -1572,25 +1767,30 @@ LSize<int> LRhiD3d11SwapChain::surfacePixelSize()
     return LSize<int>(1, 1);
 }
 
-bool LRhiD3d11SwapChain::isFormatSupported(Format f)
+bool LD3d11SwapChain::isFormatSupported(Format f)
 {
     return f == SDR;
 }
 
 std::shared_ptr<LRhiRenderPassDescriptor>
-LRhiD3d11SwapChain::newCompatibleRenderPassDescriptor()
+LD3d11SwapChain::newCompatibleRenderPassDescriptor()
 {
     return m_passDesc != nullptr ? m_passDesc->newCompatibleRenderPassDescriptor() : nullptr;
 }
 
-bool LRhiD3d11SwapChain::createSwapChain()
+bool LD3d11SwapChain::createSwapChain()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
-    if (impl == nullptr || impl->factory() == nullptr || m_window == nullptr) {
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
+    if (impl == nullptr || impl->factory() == nullptr) {
         lWarn() << "rhi/d3d11: swapchain requires a window and DXGI factory";
         return false;
     }
-    const WId id = m_window->winId();
+    std::shared_ptr<LWindow> w = m_window.lock();
+    if (w == nullptr) {
+        lWarn() << "rhi/d3d11: null window";
+        return false;
+    }
+    const WId id = w->winId();
     if (id == 0) {
         lWarn() << "rhi/d3d11: window has no native handle yet";
         return false;
@@ -1598,8 +1798,8 @@ bool LRhiD3d11SwapChain::createSwapChain()
     HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(id));
 
     DXGI_SWAP_CHAIN_DESC1 desc{};
-    desc.Width = UINT(std::max(1, m_pixelSize.m_x));
-    desc.Height = UINT(std::max(1, m_pixelSize.m_y));
+    desc.Width = UINT(std::max<int>(1, m_pixelSize.m_x));
+    desc.Height = UINT(std::max<int>(1, m_pixelSize.m_y));
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -1629,19 +1829,19 @@ bool LRhiD3d11SwapChain::createSwapChain()
     }
     m_depthStencil->create();
 
-    m_cb = makeInit<LRhiD3d11CommandBuffer>(m_rhi.lock());
+    m_cb = makeInit<LD3d11CommandBuffer>(m_rhi.lock());
     if (m_cb != nullptr) {
         m_cb->m_context = impl->context();
     }
     if (m_rt == nullptr) {
-        m_rt = makeInit<LRhiD3d11SwapChainRenderTarget>(m_rhi.lock(), getPtrT<LRhiSwapChain>());
+        m_rt = makeInit<LD3d11SwapChainRenderTarget>(m_rhi.lock(), getPtrT<LRhiSwapChain>());
     }
 
     m_valid = ensureBackBufferViews();
     return m_valid;
 }
 
-void LRhiD3d11SwapChain::destroySwapChain()
+void LD3d11SwapChain::destroySwapChain()
 {
     m_rtv.Reset();
     m_dsv.Reset();
@@ -1653,9 +1853,9 @@ void LRhiD3d11SwapChain::destroySwapChain()
     m_valid = false;
 }
 
-bool LRhiD3d11SwapChain::ensureBackBufferViews()
+bool LD3d11SwapChain::ensureBackBufferViews()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl == nullptr || impl->device() == nullptr || m_swapChain == nullptr) {
         return false;
     }
@@ -1670,7 +1870,7 @@ bool LRhiD3d11SwapChain::ensureBackBufferViews()
         return false;
     }
     if (m_depthStencil != nullptr) {
-        auto rb = std::dynamic_pointer_cast<LRhiD3d11RenderBuffer>(m_depthStencil);
+        auto rb = std::dynamic_pointer_cast<LD3d11RenderBuffer>(m_depthStencil);
         if (rb != nullptr) {
             m_dsv = rb->m_dsv;
         }
@@ -1679,7 +1879,7 @@ bool LRhiD3d11SwapChain::ensureBackBufferViews()
     return true;
 }
 
-bool LRhiD3d11SwapChain::createOrResize()
+bool LD3d11SwapChain::createOrResize()
 {
     const LSize<int> size = surfacePixelSize();
     // currentPixelSize() 读的是基类 m_currentPixelSize；D3D11 侧必须自己同步，
@@ -1712,12 +1912,12 @@ bool LRhiD3d11SwapChain::createOrResize()
 }
 
 // ---- CommandBuffer ----
-LRhiD3d11CommandBuffer::LRhiD3d11CommandBuffer(std::shared_ptr<LRhiImplementation> rhi)
+LD3d11CommandBuffer::LD3d11CommandBuffer(std::shared_ptr<LRhiImplementation> rhi)
     : LRhiCommandBuffer(rhi)
 {
 }
 
-void LRhiD3d11CommandBuffer::resetRecording()
+void LD3d11CommandBuffer::resetRecording()
 {
     m_inPass = false;
     m_currentTarget.reset();
@@ -1725,27 +1925,27 @@ void LRhiD3d11CommandBuffer::resetRecording()
 }
 
 // ---- ShaderResourceBindings ----
-LRhiD3d11ShaderResourceBindings::LRhiD3d11ShaderResourceBindings(
+LD3d11ShaderResourceBindings::LD3d11ShaderResourceBindings(
         std::shared_ptr<LRhiImplementation> rhi)
     : LRhiShaderResourceBindings(rhi)
 {
 }
 
-LRhiD3d11ShaderResourceBindings::~LRhiD3d11ShaderResourceBindings()
+LD3d11ShaderResourceBindings::~LD3d11ShaderResourceBindings()
 {
     destroyBindings();
 }
 
-void LRhiD3d11ShaderResourceBindings::destroyBindings()
+void LD3d11ShaderResourceBindings::destroyBindings()
 {
     m_constantBuffers.clear();
     m_srvs.clear();
     m_samplers.clear();
 }
 
-bool LRhiD3d11ShaderResourceBindings::create()
+bool LD3d11ShaderResourceBindings::create()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl == nullptr) {
         return false;
     }
@@ -1755,7 +1955,7 @@ bool LRhiD3d11ShaderResourceBindings::create()
     for (const BindingInfo &b : infos) {
         switch (b.type) {
         case LRhiShaderResourceBinding::UniformBuffer: {
-            auto buf = std::dynamic_pointer_cast<LRhiD3d11Buffer>(b.buffer);
+            auto buf = std::dynamic_pointer_cast<LD3d11Buffer>(b.buffer);
             if (buf != nullptr && buf->m_buffer != nullptr) {
                 m_constantBuffers[b.binding] = buf->m_buffer;
             }
@@ -1764,11 +1964,11 @@ bool LRhiD3d11ShaderResourceBindings::create()
         case LRhiShaderResourceBinding::SampledTexture:
         case LRhiShaderResourceBinding::Texture: {
             for (size_t i = 0; i < b.textureSamplers.size(); ++i) {
-                auto tex = std::dynamic_pointer_cast<LRhiD3d11Texture>(b.textureSamplers[i].tex);
+                auto tex = std::dynamic_pointer_cast<LD3d11Texture>(b.textureSamplers[i].tex);
                 if (tex != nullptr && tex->m_srv != nullptr) {
                     m_srvs[b.binding + int(i)] = tex->m_srv;
                 }
-                auto sampler = std::dynamic_pointer_cast<LRhiD3d11Sampler>(b.textureSamplers[i].sampler);
+                auto sampler = std::dynamic_pointer_cast<LD3d11Sampler>(b.textureSamplers[i].sampler);
                 if (sampler != nullptr && sampler->m_sampler != nullptr) {
                     m_samplers[b.binding + int(i)] = sampler->m_sampler;
                 }
@@ -1776,7 +1976,7 @@ bool LRhiD3d11ShaderResourceBindings::create()
             break;
         }
         case LRhiShaderResourceBinding::Sampler: {
-            auto sampler = std::dynamic_pointer_cast<LRhiD3d11Sampler>(b.sampler);
+            auto sampler = std::dynamic_pointer_cast<LD3d11Sampler>(b.sampler);
             if (sampler != nullptr && sampler->m_sampler != nullptr) {
                 m_samplers[b.binding] = sampler->m_sampler;
             }
@@ -1789,24 +1989,24 @@ bool LRhiD3d11ShaderResourceBindings::create()
     return true;
 }
 
-void LRhiD3d11ShaderResourceBindings::updateResources(bool bindingsAreSorted)
+void LD3d11ShaderResourceBindings::updateResources(bool bindingsAreSorted)
 {
     (void)bindingsAreSorted;
     create();
 }
 
 // ---- GraphicsPipeline ----
-LRhiD3d11GraphicsPipeline::LRhiD3d11GraphicsPipeline(std::shared_ptr<LRhiImplementation> rhi)
+LD3d11GraphicsPipeline::LD3d11GraphicsPipeline(std::shared_ptr<LRhiImplementation> rhi)
     : LRhiGraphicsPipeline(rhi)
 {
 }
 
-LRhiD3d11GraphicsPipeline::~LRhiD3d11GraphicsPipeline()
+LD3d11GraphicsPipeline::~LD3d11GraphicsPipeline()
 {
     destroyPipeline();
 }
 
-void LRhiD3d11GraphicsPipeline::destroyPipeline()
+void LD3d11GraphicsPipeline::destroyPipeline()
 {
     m_inputLayout.Reset();
     m_vs.Reset();
@@ -1817,31 +2017,49 @@ void LRhiD3d11GraphicsPipeline::destroyPipeline()
     m_blendState.Reset();
 }
 
-bool LRhiD3d11GraphicsPipeline::create()
+bool LD3d11GraphicsPipeline::create()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl == nullptr || impl->device() == nullptr) {
         return false;
     }
     destroyPipeline();
 
+    ID3D11Device *dev = impl->device();
     std::vector<uint8_t> vsCode;
+    std::vector<uint8_t> hsCode;
+    std::vector<uint8_t> dsCode;
     std::vector<uint8_t> psCode;
     std::vector<uint8_t> gsCode;
+    LFlags<LRhiFlag> rhiFlags = impl->rhiFlags();
+    if(m_flags.testFlag(LRhiGraphicsPipelineFlag::CompileShadersWithDebugInfo)){
+        rhiFlags |= LRhiFlag::EnableDebugMarkers;
+    }
     for (const LRhiShaderStage &s : m_shaderStages) {
-        std::vector<uint8_t> code;
-        if (!lPickShaderCode(s.m_shader, &code)) {
+        std::vector<uint8_t> code = LRhiD3DHelper::compileShaderSource(s.m_shader,LShader::StandardShader, rhiFlags, 50, nullptr);
+        if (code.empty()) {
             continue;
         }
         switch (s.m_type) {
-        case LRhiShaderStage::Vertex:
+        case LRhiShaderStage::Vertex:{
             vsCode = std::move(code);
             break;
-        case LRhiShaderStage::Fragment:
+        }
+        case LRhiShaderStage::TessellationControl:{
+            hsCode = std::move(code);
+            break;
+        }
+        case LRhiShaderStage::TessellationEvaluation:{
+            dsCode = std::move(code);
+            break;
+        }
+        case LRhiShaderStage::Fragment:{
             psCode = std::move(code);
             break;
-        case LRhiShaderStage::Geometry:
+        }
+        case LRhiShaderStage::Geometry:{
             gsCode = std::move(code);
+        }
             break;
         default:
             break;
@@ -1852,19 +2070,32 @@ bool LRhiD3d11GraphicsPipeline::create()
         return false;
     }
 
-    ID3D11Device *dev = impl->device();
+
     if (FAILED(dev->CreateVertexShader(vsCode.data(), vsCode.size(), nullptr,
                                        m_vs.GetAddressOf()))) {
         lWarn() << "rhi/d3d11: CreateVertexShader failed";
         return false;
     }
+    if (!hsCode.empty()
+        && FAILED(dev->CreateHullShader(hsCode.data(), hsCode.size(), nullptr,
+                                         m_hs.GetAddressOf()))) {
+        lWarn() << "rhi/d3d11: CreateHullShader failed";
+    }
+    if (!dsCode.empty()
+        && FAILED(dev->CreateDomainShader(dsCode.data(), dsCode.size(), nullptr,
+                                        m_ds.GetAddressOf()))) {
+        lWarn() << "rhi/d3d11: CreateDomainShader failed";
+    }
     if (!psCode.empty()
             && FAILED(dev->CreatePixelShader(psCode.data(), psCode.size(), nullptr,
                                              m_ps.GetAddressOf()))) {
         lWarn() << "rhi/d3d11: CreatePixelShader failed";
+        return false;
     }
-    if (!gsCode.empty()) {
-        dev->CreateGeometryShader(gsCode.data(), gsCode.size(), nullptr, m_gs.GetAddressOf());
+    if (!gsCode.empty()
+        && FAILED(dev->CreateGeometryShader(gsCode.data(), gsCode.size(), nullptr,
+                                            m_gs.GetAddressOf()))){
+        lWarn() << "rhi/d3d11: CreateGeometryShader failed";
     }
 
     if (!m_vertexInputLayout.m_attributes.empty()) {
@@ -1873,24 +2104,44 @@ bool LRhiD3d11GraphicsPipeline::create()
         elems.reserve(m_vertexInputLayout.m_attributes.size());
         names.reserve(m_vertexInputLayout.m_attributes.size());
         for (const LRhiVertexInputAttribute &a : m_vertexInputLayout.m_attributes) {
-            names.push_back(a.m_name.empty()
-                            ? ("TEXCOORD" + std::to_string(a.m_location))
-                            : a.m_name);
             D3D11_INPUT_ELEMENT_DESC e{};
+            if(a.m_matrixSlice < 0){
+                names.push_back(a.m_name.empty()? "TEXCOORD": a.m_name);
+                e.SemanticIndex = a.m_location;
+            }else{
+                if(a.m_name.empty()){
+                    names.push_back("TEXCOORD" + std::to_string(a.m_location -a.m_matrixSlice));
+                }else{
+                    names.push_back(a.m_name);
+                }
+                e.SemanticIndex = a.m_matrixSlice;
+            }
             e.SemanticName = names.back().c_str();
-            e.SemanticIndex = 0;
+
             e.Format = lVertexFormat(a.m_format);
             e.InputSlot = UINT(a.m_binding);
             e.AlignedByteOffset = a.m_offset;
-            e.InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
-            e.InstanceDataStepRate = 0;
+            if(a.m_binding < m_vertexInputLayout.m_bindings.size()){
+                const LRhiVertexInputBinding& inputBinding = m_vertexInputLayout.m_bindings[a.m_binding];
+                if (inputBinding.m_classification == LRhiVertexInputBinding::PerInstance) {
+                    e.InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA;
+                    e.InstanceDataStepRate = inputBinding.m_instanceStepRate;
+                } else {
+                    e.InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
+                    e.InstanceDataStepRate = 0;
+                }
+            }else{
+                e.InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA;
+                e.InstanceDataStepRate = 0;
+            }
+
             elems.push_back(e);
         }
         const HRESULT hr = dev->CreateInputLayout(elems.data(), UINT(elems.size()),
                                                   vsCode.data(), vsCode.size(),
                                                   m_inputLayout.GetAddressOf());
         if (FAILED(hr)) {
-            lWarn() << "rhi/d3d11: CreateInputLayout failed, hr =" << int(hr);
+            lWarn() << "rhi/d3d11: CreateInputLayout failed, hr =" << int(hr) <<_com_error(hr).ErrorMessage();
         }
     }
 
@@ -1943,31 +2194,35 @@ bool LRhiD3d11GraphicsPipeline::create()
 }
 
 // ---- ComputePipeline ----
-LRhiD3d11ComputePipeline::LRhiD3d11ComputePipeline(std::shared_ptr<LRhiImplementation> rhi)
+LD3d11ComputePipeline::LD3d11ComputePipeline(std::shared_ptr<LRhiImplementation> rhi)
     : LRhiComputePipeline(rhi)
 {
 }
 
-LRhiD3d11ComputePipeline::~LRhiD3d11ComputePipeline()
+LD3d11ComputePipeline::~LD3d11ComputePipeline()
 {
     destroyPipeline();
 }
 
-void LRhiD3d11ComputePipeline::destroyPipeline()
+void LD3d11ComputePipeline::destroyPipeline()
 {
     m_cs.Reset();
 }
 
-bool LRhiD3d11ComputePipeline::create()
+bool LD3d11ComputePipeline::create()
 {
-    LRhiD3d11 *impl = lImpl(m_rhi);
+    std::shared_ptr<LRhiD3d11> impl = lImpl(m_rhi);
     if (impl == nullptr || impl->device() == nullptr) {
         return false;
     }
     destroyPipeline();
 
-    std::vector<uint8_t> code;
-    if (!lPickShaderCode(m_shaderStage.m_shader, &code)) {
+    LFlags<LRhiFlag> rhiFlags = impl->rhiFlags();
+    if(m_compileShadersWithDebugInfo){
+        rhiFlags |= LRhiFlag::EnableDebugMarkers;
+    }
+    std::vector<uint8_t> code = LRhiD3DHelper::compileShaderSource(m_shaderStage.m_shader,LShader::StandardShader, rhiFlags, 50, nullptr);
+    if (code.empty()) {
         lWarn() << "rhi/d3d11: compute pipeline has no shader";
         return false;
     }
@@ -1977,7 +2232,7 @@ bool LRhiD3d11ComputePipeline::create()
 }
 
 // ---- ShadingRateMap：D3D11 不支持 ----
-LRhiD3d11ShadingRateMap::LRhiD3d11ShadingRateMap(std::shared_ptr<LRhiImplementation> rhi)
+LD3d11ShadingRateMap::LD3d11ShadingRateMap(std::shared_ptr<LRhiImplementation> rhi)
     : LRhiShadingRateMap(rhi)
 {
 }

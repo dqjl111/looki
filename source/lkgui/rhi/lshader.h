@@ -4,26 +4,18 @@
 #include "lkcore/livar.h"
 
 LK_NAMESPACE_BEGIN
-
-struct LKGUIDEF LShaderKey{
-    union{
-        uint16_t m_value = 0;
-        struct{
-            uint16_t m_source:4;
-            uint16_t m_variant:4;
-            uint16_t m_res : 8;
-        };
-    };
-};
-
 class LKGUIDEF LShaderCode : public LIVar
 {
 public:
     LShaderCode();
     std::vector<uint8_t> m_shader;
     std::vector<uint8_t> m_entryPoint;
+
+    virtual LCbor toCbor() const override;
+    virtual bool fromCbor(const LCbor&) override;
 };
 
+struct LShaderKey;
 class LShaderDescription;
 class LKGUIDEF LShader : public LIVar
 {
@@ -39,7 +31,7 @@ public:
         ComputeStage
     };
 
-    enum Source {
+    enum Source : uint8_t{
         SpirvShader = 0,
         GlslShader,
         HlslShader,
@@ -50,7 +42,7 @@ public:
         WgslShader
     };
 
-    enum Variant {
+    enum Variant : uint8_t{
         StandardShader = 0,
         BatchableVertexShader,
         UInt16IndexedVertexAsComputeShader,
@@ -83,7 +75,30 @@ public:
     std::map<LShaderKey, NativeShaderInfo> m_nativeShaderInfoMap;
 
     friend LKGUIDEF bool operator==(const LShader &, const LShader &) noexcept;
+
+
+    virtual LCbor toCbor() const override;
+    virtual bool fromCbor(const LCbor&) override;
+    static LShader getShader(const std::string &name);
 };
+
+
+struct LKGUIDEF LShaderKey{
+    union{
+        uint8_t m_value = 0;
+        struct{
+            LShader::Source m_source:4;
+            LShader::Variant m_variant:4;
+        };
+    };
+
+    LShaderKey(){}
+    LShaderKey(uint8_t v) : m_value(v){
+    }
+    LShaderKey(LShader::Source source, LShader::Variant var) : m_source(source), m_variant(var){
+    }
+};
+
 
 
 LKGUIDEF bool operator==(const LShader &lhs, const LShader &rhs) noexcept;

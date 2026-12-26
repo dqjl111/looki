@@ -123,6 +123,12 @@ void LCoreApplication::postEvent(std::shared_ptr<LObject> receiver, std::shared_
         post->m_event = event;
         post->m_receiver = receiver;
         data->pushEvent(post);
+
+        // 唤醒接收者线程的事件分发器，使 Windows 模态 move/size 循环
+        // 也能通过内部消息窗口把 posted event 分发出来
+        if (auto dispatcher = data->m_eventDispatcher) {
+            dispatcher->wakeUp();
+        }
     }
 }
 

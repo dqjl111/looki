@@ -30,10 +30,6 @@ LDirect2DWin::LDirect2DWin(std::shared_ptr<LWindow> window, const LWindowsWindow
 
 LDirect2DWin::~LDirect2DWin()
 {
-//    if(m_pixmap != nullptr){
-//        std::shared_ptr<LImage> img = m_pixmap->toImage();
-//        img->save("G:\\testDxWin.bmp");
-//    }
 }
 
 void LDirect2DWin::setWindowFlags(LFlags<LWindowType> flags)

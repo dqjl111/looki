@@ -207,7 +207,7 @@ std::vector<std::shared_ptr<T>> tVec(std::list<std::shared_ptr<LIPersist>>&& org
 
 template<TPersist T>
 std::list<std::shared_ptr<T>> tList(std::vector<std::shared_ptr<LIPersist>>&& orgVec){
-    std::list<std::shared_ptr<TPersist>> ret;
+    std::list<std::shared_ptr<T>> ret;
     for(const std::shared_ptr<LIPersist>& a: orgVec){
         std::shared_ptr<T> t= std::dynamic_pointer_cast<T>(a);
         ret.push_back(t);

@@ -3,6 +3,7 @@
 #include <list>
 #include <array>
 #include "lkcore/lflags.h"
+#include "lkcore/livar.h"
 
 LK_NAMESPACE_BEGIN
 
@@ -21,7 +22,7 @@ enum class LShaderQualifierFlag : uint8_t {
 };
 L_EN_FLAGS(LShaderQualifierFlag)
 
-class LKGUIDEF LShaderDescription
+class LKGUIDEF LShaderDescription  : public LIVar
 {
 public:
     LShaderDescription();
@@ -284,6 +285,9 @@ public:
     TessellationMode m_tessMode = UnknownTessellationMode;
     TessellationWindingOrder m_tessWind = UnknownTessellationWindingOrder;
     TessellationPartitioning m_tessPart = UnknownTessellationPartitioning;
+
+    virtual LCbor toCbor() const override;
+    virtual bool fromCbor(const LCbor&) override;
 };
 
 LKGUIDEF bool operator==(const LShaderDescription& lhs, const LShaderDescription &rhs) noexcept;

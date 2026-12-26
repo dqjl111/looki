@@ -28,12 +28,6 @@ LWindowContainer::LWindowContainer(std::shared_ptr<LWindow> embeddedWindow,
         return;
     }
 
-    if (embeddedWindow->surfaceType() == LSurface::RasterSurface
-        && LGuiApplication::platformIntegration()->hasCapability(LPlatformCapability::RasterGLSurface)
-        && !LCoreApplication::testAttribute(LAppAttribute::ForceRasterWidgets)){
-        embeddedWindow->setSurfaceType(LSurface::RasterGLSurface);
-    }
-
     m_fakeParent = makeInit<LWindow>();
     m_window = embeddedWindow;
     m_window->setParent(m_fakeParent);

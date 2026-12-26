@@ -32,6 +32,7 @@ public:
 protected:
     std::list<LNativeEventFilter *> m_eventFilters;
     std::list<std::shared_ptr<LAsyncEvent> > m_events;
+    int m_recursion = 0;
 
 };
 

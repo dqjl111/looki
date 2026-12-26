@@ -6,7 +6,6 @@
 #include "lkgui/paint/lcolor.h"
 #include "lkgui/image/limage.h"
 #include "lkgui/rhi/lshader.h"
-#include "lkgui/lwindow.h"
 #include "lkgui/math/lmatrix4x4.h"
 #include <list>
 #include <variant>
@@ -26,6 +25,12 @@ struct LKGUIDEF LRhiViewport
     LRect<double> m_rect;
     double m_minDepth = 0.0;
     double m_maxDepth = 1.0;
+
+    LRhiViewport(){}
+    LRhiViewport(double x, double y, double w, double h, double minDepth = 0.0f, double maxDepth = 1.0f)
+        :m_rect(x, y, w, h, false), m_minDepth(minDepth), m_maxDepth(maxDepth)
+    {
+    }
 };
 
 typedef LRect<int> LRhiScissor;
@@ -44,6 +49,12 @@ struct LKGUIDEF LRhiVertexInputBinding
     friend bool operator==(const LRhiVertexInputBinding &a, const LRhiVertexInputBinding &b) noexcept
     {
         return a.m_stride == b.m_stride && a.m_classification == b.m_classification && a.m_instanceStepRate == b.m_instanceStepRate;
+    }
+
+    LRhiVertexInputBinding(){}
+    LRhiVertexInputBinding(uint32_t stride, Classification cls = PerVertex, uint32_t stepRate = 1)
+        :m_stride(stride), m_classification(cls), m_instanceStepRate(stepRate)
+    {
     }
 };
 
@@ -96,12 +107,16 @@ public:
             && a.m_format == b.m_format
             && a.m_offset == b.m_offset;
     }
+
+    LRhiVertexInputAttribute() = default;
+    LRhiVertexInputAttribute(int binding, int location, Format format, uint32_t offset, int matrixSlice = -1)
+        :m_binding(binding),m_location(location),m_format(format),m_offset(offset),m_matrixSlice(matrixSlice)
+    {
+    }
 };
 
-class LKGUIDEF LRhiInitParams : LIVar
+struct LKGUIDEF LRhiInitParams
 {
-public:
-    LRhiInitParams();
 };
 
 
@@ -317,6 +332,8 @@ public:
     Flags m_flags;
     int m_arrayRangeStart = -1;
     int m_arrayRangeLength = -1;
+    // 每次底层资源（重新）创建后自增，供上层缓存（如 compositor 的 SRB）判断是否需要刷新视图绑定
+    uint64_t m_resourceVersion = 0;
     ViewFormat m_readViewFormat = { UnknownFormat, false };
     ViewFormat m_writeViewFormat = { UnknownFormat, false };
 
@@ -866,6 +883,10 @@ struct LKGUIDEF LRhiReadbackDescription
     int m_layer = 0;
     int m_level = 0;
     LRect<int> m_rect;
+
+    LRhiReadbackDescription(){}
+    LRhiReadbackDescription(std::shared_ptr<LRhiTexture> texture):m_texture(texture){
+    }
 };
 
 
@@ -987,6 +1008,7 @@ enum class LRhiSwapChainFlag {
 
 L_EN_FLAGS(LRhiSwapChainFlag)
 
+class LWindow;
 class LKGUIDEF LRhiSwapChain : public LRhiResource
 {
 public:
@@ -1016,9 +1038,7 @@ public:
     virtual bool createOrResize() = 0;
     virtual LRhiSwapChainHdrInfo hdrInfo();
 
-    std::shared_ptr<LWindow> m_window = nullptr;
-    /** 可选：直接使用原生窗口句柄（HWND/NSView 等），用于没有 LWindow 包装的子控件 */
-    void *nativeWindowHandle = nullptr;
+    std::weak_ptr<LWindow> m_window;
     Flags m_flags;
     Format m_format = SDR;
     std::shared_ptr<LRhiRenderBuffer> m_depthStencil = nullptr;
@@ -1124,10 +1144,9 @@ public:
 
 enum LRhiFlag : uint8_t{
     EnableDebugMarkers = 1 << 0,
-    PreferSoftwareRenderer = 1 << 1,
-    EnablePipelineCacheDataSave = 1 << 2,
-    EnableTimestamps = 1 << 3,
-    SuppressSmokeTestWarnings = 1 << 4
+    EnablePipelineCacheDataSave = 1 << 1,
+    EnableTimestamps = 1 << 2,
+    SuppressSmokeTestWarnings = 1 << 3
 };
 L_EN_FLAGS(LRhiFlag)
 
@@ -1148,13 +1167,6 @@ class LKGUIDEF LRhi : public LObject
 {
 public:
     static constexpr int MAX_MIP_LEVELS = 16; // -> max width or height is 65536
-    enum Implementation {
-        Null,
-        Vulkan,
-        Metal,
-        D3D,        // D3D12
-        D3D11
-    };
 
     enum FrameOpResult {
         FrameOpSuccess = 0,
@@ -1238,15 +1250,20 @@ public:
         ShadingRateImageTileSize
     };
 
-    static std::shared_ptr<LRhi> create(Implementation impl,
-                                        std::shared_ptr<LRhiInitParams> params = nullptr,
+    static std::shared_ptr<LRhi> create(LRhiApi impl,
                                         Flags flags = 0,
                                         std::shared_ptr<LRhiNativeHandles> importDevice  = nullptr,
                                         std::shared_ptr<LRhiAdapter> adapter = nullptr);
 
-    Implementation backend() const;
+    static std::shared_ptr<LRhi> create(LRhiApi impl,
+                                        const LRhiInitParams& params,
+                                        Flags flags = 0,
+                                        std::shared_ptr<LRhiNativeHandles> importDevice  = nullptr,
+                                        std::shared_ptr<LRhiAdapter> adapter = nullptr);
+
+    LRhiApi backend() const;
     const std::string backendName() const;
-    static std::string backendName(Implementation impl);
+    static std::string backendName(LRhiApi impl);
     LRhiDriverInfo driverInfo() const;
 
     // ---- 资源工厂：全部转发到当前后端实现 ----
@@ -1273,12 +1290,14 @@ public:
                                             LRhiSampler::Filter mipmapMode,
                                             LRhiSampler::AddressMode u,
                                             LRhiSampler::AddressMode v,
-                                            LRhiSampler::AddressMode w);
+                                            LRhiSampler::AddressMode w = LRhiSampler::Repeat);
     std::shared_ptr<LRhiTextureRenderTarget> newTextureRenderTarget(
             const LRhiTextureRenderTargetDescription &desc,
             LRhiTextureRenderTarget::Flags flags = {});
     std::shared_ptr<LRhiShadingRateMap> newShadingRateMap();
     std::shared_ptr<LRhiSwapChain> newSwapChain();
+    LShader guiVertexShader();
+    LShader guiFragmentShader();
 
     // ---- 帧循环 ----
     FrameOpResult beginFrame(std::shared_ptr<LRhiSwapChain> swapChain,
@@ -1308,9 +1327,7 @@ public:
     bool isDeviceLost() const;
 
     /** 探测某个后端能否在当前环境创建（创建成功即销毁），失败返回 Null */
-    static Implementation probe(Implementation impl,
-                                std::shared_ptr<LRhiInitParams> params = nullptr,
-                                Flags flags = 0);
+    static LRhiApi probe(LRhiApi impl, const LRhiInitParams& params, Flags flags = 0);
 
 protected:
     LRhi();
@@ -1386,9 +1403,8 @@ public:
         }
     };
 
-private:
     LRhiResourceUpdateBatch(std::shared_ptr<LRhiImplementation> rhi_);
-
+private:
     int activeBufferOpCount = 0; // this is the real number of used elements in bufferOps, not bufferOps.count()
     static const int BUFFER_OPS_STATIC_ALLOC = 64;
     std::vector<std::shared_ptr<BufferOp>> bufferOps;

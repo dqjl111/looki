@@ -120,4 +120,19 @@ void LDirect2DBackingStore::resize(const LSize<int> &size,
     }
 }
 
+std::shared_ptr<LImage> LDirect2DBackingStore::toImage() const
+{
+    std::shared_ptr<LWindow> tWin = window();
+    if(tWin != nullptr){
+        std::shared_ptr<LDirect2DWin> tDw = std::dynamic_pointer_cast<LDirect2DWin>(tWin->handle());
+        if(tDw != nullptr){
+            std::shared_ptr<LPixmap> pixmap = tDw->pixmap();
+            if(pixmap != nullptr){
+                return pixmap->toImage();
+            }
+        }
+    }
+    return nullptr;
+}
+
 LK_NAMESPACE_END

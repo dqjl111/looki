@@ -25,7 +25,7 @@ public:
         TypeFloat
     };
 
-    typedef std::vector <unsigned char> binary;
+    typedef std::vector <uint8_t> binary;
     typedef std::string string;
     typedef std::vector <LCbor> array;
     typedef std::map <LCbor, LCbor> map;
@@ -112,8 +112,8 @@ public:
     bool read (std::istream &in);
     void write (std::ostream &out) const;
 
-    bool read (std::string &filePath);
-    bool write (std::string &filePath) const;
+    bool read (const std::string &filePath);
+    bool write (const std::string &filePath) const;
 
 
     static bool validate (const LCbor::binary &in);

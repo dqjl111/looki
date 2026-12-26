@@ -31,7 +31,7 @@ class LKGUIDEF LGuiApplication : public LCoreApplication
 {
 public:
     LGuiApplication(int &aargc, char **aargv);
-	virtual ~LGuiApplication();
+    virtual ~LGuiApplication();
 
     static std::shared_ptr<LScreen> primaryScreen();
     static std::list<std::shared_ptr<LScreen> > screens();

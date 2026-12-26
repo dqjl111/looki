@@ -1,13 +1,7 @@
 ﻿#include "lrhiimplementation.h"
+#include "lrhiplatform.h"
 
 LK_NAMESPACE_BEGIN
-
-
-LRhiInitParams::LRhiInitParams()
-{
-
-}
-
 LRhiNativeHandles::LRhiNativeHandles()
 {
 
@@ -914,8 +908,17 @@ LRhiAdapter::~LRhiAdapter()
 
 LRhi::LRhi() {}
 
-std::shared_ptr<LRhi> LRhi::create(Implementation impl,
-                                   std::shared_ptr<LRhiInitParams> params,
+std::shared_ptr<LRhi> LRhi::create(LRhiApi impl,
+                                   Flags flags,
+                                   std::shared_ptr<LRhiNativeHandles> importDevice,
+                                   std::shared_ptr<LRhiAdapter> adapter)
+{
+    LRhiInitParams p;
+    return create(impl, p, flags, importDevice, adapter);
+}
+
+std::shared_ptr<LRhi> LRhi::create(LRhiApi impl,
+                                   const LRhiInitParams& params,
                                    Flags flags,
                                    std::shared_ptr<LRhiNativeHandles> importDevice,
                                    std::shared_ptr<LRhiAdapter> adapter)
@@ -924,7 +927,7 @@ std::shared_ptr<LRhi> LRhi::create(Implementation impl,
          lWarn() << "adapter and importDevice should not both be non-null in LRhi::create()";
     }
 
-    std::shared_ptr<LRhiImplementation> rd = LRhiImplementation::newInstance(impl,params, importDevice);
+    std::shared_ptr<LRhiImplementation> rd = LRhiImplementation::newInstance(impl, params, importDevice);
     if (!rd){
         return nullptr;
     }
@@ -938,7 +941,7 @@ std::shared_ptr<LRhi> LRhi::create(Implementation impl,
     return r;
 }
 
-LRhi::Implementation LRhi::backend() const
+LRhiApi LRhi::backend() const
 {
     return m_impl->m_implType;
 }
@@ -948,16 +951,16 @@ const std::string LRhi::backendName() const
     return backendName(m_impl->m_implType);
 }
 
-std::string LRhi::backendName(Implementation impl)
+std::string LRhi::backendName(LRhiApi impl)
 {
     switch (impl) {
-    case Vulkan:
+    case LRhiApi::Vulkan:
         return "Vulkan";
-    case Metal:
+    case LRhiApi::Metal:
         return "Metal";
-    case D3D:
+    case LRhiApi::D3D12:
         return "D3D12";
-    case D3D11:
+    case LRhiApi::D3D11:
         return "D3D11";
     default:{
         return "";
@@ -978,7 +981,7 @@ LRhiDriverInfo LRhi::driverInfo() const
 // ---------------------------------------------------------------------------
 std::shared_ptr<LRhiResourceUpdateBatch> LRhi::newResourceUpdateBatch()
 {
-    return m_impl != nullptr ? std::shared_ptr<LRhiResourceUpdateBatch>(new LRhiResourceUpdateBatch(m_impl)) : nullptr;
+    return m_impl != nullptr ? std::make_shared<LRhiResourceUpdateBatch>(m_impl) : nullptr;
 }
 
 std::shared_ptr<LRhiGraphicsPipeline> LRhi::newGraphicsPipeline()
@@ -1052,6 +1055,16 @@ std::shared_ptr<LRhiShadingRateMap> LRhi::newShadingRateMap()
 std::shared_ptr<LRhiSwapChain> LRhi::newSwapChain()
 {
     return m_impl != nullptr ? m_impl->createSwapChain() : nullptr;
+}
+
+LShader LRhi::guiVertexShader()
+{
+    return m_impl != nullptr ? m_impl->guiVertexShader() : LShader();
+}
+
+LShader LRhi::guiFragmentShader()
+{
+    return m_impl != nullptr ? m_impl->guiFragmentShader() : LShader();
 }
 
 LRhi::FrameOpResult LRhi::beginFrame(std::shared_ptr<LRhiSwapChain> swapChain,
@@ -1163,13 +1176,11 @@ bool LRhi::isDeviceLost() const
     return m_impl != nullptr && m_impl->isDeviceLost();
 }
 
-LRhi::Implementation LRhi::probe(Implementation impl,
-                                 std::shared_ptr<LRhiInitParams> params,
-                                 Flags flags)
+LRhiApi LRhi::probe(LRhiApi impl, const LRhiInitParams& params, Flags flags)
 {
     std::shared_ptr<LRhi> rhi = create(impl, params, flags);
     if (rhi == nullptr) {
-        return Null;
+        return LRhiApi::Null;
     }
     // 能创建就说明该后端在当前环境可用，随即销毁
     rhi->m_impl->destroy();

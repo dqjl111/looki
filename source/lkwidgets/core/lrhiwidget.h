@@ -1,4 +1,4 @@
-#ifndef LRHIWIDGET_H
+﻿#ifndef LRHIWIDGET_H
 #define LRHIWIDGET_H
 
 #include "lkgui/image/limage.h"
@@ -17,49 +17,43 @@ class LKWIDGETSDEF LRhiWidget : public LWidget
 {
 public:
     LRhiWidget(std::shared_ptr<LWidget> parent = nullptr, LFlags<LWindowType> f = 0);
-    ~LRhiWidget() override;
-
-    bool initialize(LRhi::Implementation backend = LRhi::D3D11);
-    bool initialize(const std::shared_ptr<LRhi> &rhi);
+    LRhiWidget(LRhiApi api, bool isDebug, std::shared_ptr<LWidget> parent = nullptr, LFlags<LWindowType> f = 0);
     void shutdown();
 
-    std::shared_ptr<LRhi> rhi() const { return m_rhi; }
-    std::shared_ptr<LRhiTexture> colorTexture() const { return m_color; }
-    std::shared_ptr<LRhiTextureRenderTarget> renderTarget() const { return m_target; }
-    LSize<int> targetSize() const { return m_targetSize; }
-    std::shared_ptr<LImage> frameImage() const { return m_image; }
+    std::shared_ptr<LRhi> rhi() const;
+    std::shared_ptr<LRhiTexture> colorTexture() const { return m_colorTexture; }
+    std::shared_ptr<LRhiTextureRenderTarget> renderTarget() const { return m_renderTarget; }
 
-    void setClearColor(const LColor &color) { m_clearColor = color; }
-    LColor clearColor() const { return m_clearColor; }
-
-    // 触发一帧离屏渲染并把结果投递到 widget backing store。
-    bool renderOnce();
-
+    virtual LPlatformBackingStoreRhiConfig rhiConfig() const override { return config; }
+    virtual bool handleEvent(std::shared_ptr<LEvent> event) override;
+    virtual std::shared_ptr<LRhiTexture> rhiTextureLeft() const override;
 protected:
     // 子类在 RT 创建后创建自己的 RHI 资源。
-    virtual bool initializeRhi() { return true; }
+    virtual bool initialize(std::shared_ptr<LRhiCommandBuffer> cb) { return true; }
     virtual void releaseRhi() {}
     virtual void resizeRhi(const LSize<int> &pixelSize) { (void)pixelSize; }
+    virtual std::shared_ptr<LImage> grabFramebuffer() override;
     // 子类在 beginPass/endPass 之间录制绘制命令。
-    virtual void render(LRhiCommandBuffer *cb) = 0;
+    virtual void render(std::shared_ptr<LRhiCommandBuffer> cb) = 0;
+    void releaseResources();
 
     void paintEvent(std::shared_ptr<LPaintEvent> event) override;
     void resizeEvent(std::shared_ptr<LResizeEvent> event) override;
 
-private:
-    bool ensureTarget();
-    void destroyTarget();
+    bool ensureRhi();
+    void resetColorBufferObjects();
+    void resetRenderTargetObjects();
+    bool ensureTexture(bool *changed);
+    bool invokeInitialize(std::shared_ptr<LRhiCommandBuffer> cb);
 
+    LPlatformBackingStoreRhiConfig config;
+    bool m_noSize = false;
     std::shared_ptr<LRhi> m_rhi;
-    std::shared_ptr<LRhiTexture> m_color;
-    std::shared_ptr<LRhiRenderBuffer> m_depth;
-    std::shared_ptr<LRhiTextureRenderTarget> m_target;
-    std::shared_ptr<LRhiRenderPassDescriptor> m_renderPass;
-    LSize<int> m_targetSize;
-    LColor m_clearColor{24, 38, 64, 255};
-    std::vector<uint8_t> m_pixels;
-    std::shared_ptr<LImage> m_image;
-    bool m_initialized{false};
+    std::shared_ptr<LRhiTexture> m_colorTexture;
+    std::shared_ptr<LRhiRenderBuffer> m_depthStencilBuffer;
+    std::shared_ptr<LRhiTextureRenderTarget> m_renderTarget;
+    std::shared_ptr<LRhiRenderPassDescriptor> m_renderPassDescriptor;
+    LSize<int> m_fixedSize;
 };
 
 LK_NAMESPACE_END

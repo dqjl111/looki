@@ -27,12 +27,15 @@ void L3DTransform::setScale(const LVector3D &value)
 
 LMatrix4x4 L3DTransform::localMatrix() const
 {
+    // LMatrix4x4 的就地变换都是右乘：依次右乘后得到
+    //   T * Rx * Ry * Rz * S
+    // 对列向量顶点先缩放、再依次绕 X/Y/Z 旋转、最后平移，与 QTransform 语义一致。
     LMatrix4x4 result;
-    result.scale(m_scale);
-    result.rotate(m_rotation.z(), 0.0f, 0.0f, 1.0f);
-    result.rotate(m_rotation.y(), 0.0f, 1.0f, 0.0f);
-    result.rotate(m_rotation.x(), 1.0f, 0.0f, 0.0f);
     result.translate(m_position);
+    result.rotate(m_rotation.x(), 1.0f, 0.0f, 0.0f);
+    result.rotate(m_rotation.y(), 0.0f, 1.0f, 0.0f);
+    result.rotate(m_rotation.z(), 0.0f, 0.0f, 1.0f);
+    result.scale(m_scale);
     return result;
 }
 

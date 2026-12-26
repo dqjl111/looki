@@ -40,6 +40,7 @@ public:
     };
 
     virtual uint8_t asyncType() = 0;
+    virtual bool isLazy(){ return false;}
 };
 
 class LKCOREDEF LPostEvent : public LAsyncEvent
@@ -55,6 +56,7 @@ public:
     virtual uint8_t asyncType(){
         return Post;
     }
+    virtual bool isLazy(){ return m_event != nullptr ? m_event->isLazy() : false;}
 };
 
 // SlotEvent

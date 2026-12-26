@@ -7,9 +7,11 @@ LK_NAMESPACE_BEGIN
 
 void LIThreadData::pushEvent(std::shared_ptr<LAsyncEvent> event)
 {
-    //lInfo() << "push event";
     std::unique_lock<std::mutex> lock(m_eventMutex);
     m_events.push_back(event);
+    if(event->isLazy() == false){
+        m_isAllEventLazy = false;
+    }
     m_cond.notify_one();
 }
 

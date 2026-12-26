@@ -4,6 +4,7 @@
 #include "lkcore/ldebug.h"
 #include "lkgui/lguiapplication.h"
 #include "lkgui/osspec/win/lwindowsglhelper.h"
+#include <algorithm>
 
 LK_NAMESPACE_BEGIN
 bool LWindowsWin::m_screenForGLInitialized = false;
@@ -110,7 +111,7 @@ static LPoint<int> calcPosition(const std::shared_ptr<LWindow> w,
 {
     const LPoint<int> orgPos(context->frameX - invMargins.m_left, context->frameY - invMargins.m_top);
 
-    if (!w || (!w->isTopLevel() && w->surfaceType() != LWindow::OpenGLSurface)){
+    if (!w || (!w->isTopLevel())){
         return orgPos;
     }
 
@@ -507,23 +508,6 @@ static LPoint<int> windowPlacementOffset(HWND hwnd, const LPoint<int> &point)
         return screen->availableGeometry().topLeft() - screen->geometry().topLeft();
     }
     return LPoint<int>(0, 0);
-}
-
-static inline bool windowIsAccelerated(const std::shared_ptr<LWindow> w)
-{
-    switch (w->surfaceType()) {
-    case LSurface::OpenGLSurface:{
-        return true;
-    }
-    case LSurface::RasterGLSurface:{
-        return w->compositing();
-    }
-    case LSurface::VulkanSurface:{
-        return true;
-    }
-    default:
-        return false;
-    }
 }
 
 static inline void fixTopLevelWindowFlags(LFlags<LWindowType> &flags)
@@ -1148,15 +1132,47 @@ void LWindowsWin::setFullFrameMargins(const LMargins<int> &newMargins)
     }
 }
 
+// Helper for checking if frame adjustment needs to be skipped
+// NOTE: Unmaximized frameless windows will skip margins calculation
+static bool shouldOmitFrameAdjustment(const LFlags<LWindowType>  flags, HWND hwnd)
+{
+    DWORD style = hwnd != nullptr ? DWORD(GetWindowLongPtr(hwnd, GWL_STYLE)) : 0;
+    return flags.testFlag(LWindowType::FramelessWindowHint) && !(style & WS_MAXIMIZE);
+}
+
+
 void LWindowsWin::updateFullFrameMargins()
 {
-    //Todo
-//    if (GetMenu(m_data.hwnd)){
-//        LWindowsCtx::forceNcCalcSize(m_data.hwnd);
-//    }
-//    else{
-//        calculateFullFrameMargins();
-//    }
+    if (shouldOmitFrameAdjustment(m_data.flags, m_data.hwnd)){
+        return;
+    }
+
+    RECT windowRect{};
+    RECT clientRect{};
+    GetWindowRect(handle(), &windowRect);
+    GetClientRect(handle(), &clientRect);
+
+    if (lSizeOfRect(windowRect) == lSizeOfRect(clientRect)){
+        return;
+    }
+
+    // Normally obtained from WM_NCCALCSIZE. This calculation only works
+    // when no native menu is present.
+    const auto systemMargins = testFlag(DisableNonClientScaling)
+                                   ? LWindowsGeometryHint::frameOnPrimaryScreen(m_data.hwnd)
+                                   : frameMarginsSys();
+    const LMargins<int> actualMargins = systemMargins + customMargins();
+
+    const int yDiff = (windowRect.bottom - windowRect.top) - (clientRect.bottom - clientRect.top);
+    const bool typicalFrame = (actualMargins.m_left == actualMargins.m_right)
+                              && (actualMargins.m_right == actualMargins.m_bottom);
+
+    const LMargins<int> adjustedMargins = typicalFrame ?
+                                         LMargins<int>(actualMargins.m_left, (yDiff - actualMargins.m_bottom),
+                                                  actualMargins.m_right, actualMargins.m_bottom)
+                                                  : actualMargins;
+
+    setFullFrameMargins(adjustedMargins);
 }
 
 void LWindowsWin::setGeometry(const LRect<int> &rectIn)
@@ -2123,14 +2139,6 @@ void LWindowsWin::destroyWindow()
             setMouseGrabEnabled(false);
         }
         setDropSiteEnabled(false);
-//#if LK_CONFIG(vulkan)
-//        if (m_vkSurface) {
-//            LVulkanInstance *inst = window()->vulkanInstance();
-//            if (inst)
-//                static_cast<LWindowsVulkanInstance *>(inst->handle())->destroySurface(m_vkSurface);
-//            m_vkSurface = VK_NULL_HANDLE;
-//        }
-//#endif
         DestroyWindow(m_data.hwnd);
         context->removeWindow(m_data.hwnd);
         m_data.hwnd = nullptr;
